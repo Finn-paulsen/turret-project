@@ -2,6 +2,93 @@ import cv2
 import numpy as np
 from .config import SAFE_ZONES, AIM_MODES
 
+
+def draw_authentication_overlay(frame, auth, pin_mode):
+    """Render local authentication state using the existing HUD visual language."""
+    height, width = frame.shape[:2]
+    panel_x, panel_y = 10, 10
+    panel_w, panel_h = 290, 250
+    cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h), (0, 0, 0), -1)
+    cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h), (0, 255, 0), 1)
+    lines = [
+        ("AUTHENTICATION SIM", (0, 255, 0)),
+        ("CAMERA     : ACTIVE", (0, 255, 255)),
+        (f"FACE MATCH : {'PRIMARY USER' if auth.face_detected else 'PROCESSING'}", (0, 255, 0)),
+        (f"LIVENESS   : {auth.liveness_status}", (0, 255, 0) if auth.liveness_passed else (0, 255, 255)),
+        (f"FACIAL     : {auth.facial_status}", (0, 255, 255)),
+        (f"SIGNALS    : {auth.facial_metrics}", (200, 200, 200)),
+        (f"HAND       : {auth.hand_status}", (0, 255, 0) if auth.hand_status != "NO HAND" else (200, 200, 200)),
+        (f"PIN        : {'INPUT ' + '*' * len(auth.pin_buffer) if pin_mode else ('VERIFIED' if auth.pin_result else ('READY' if auth.registration_enrolled else 'LOCKED'))}", (0, 255, 0) if auth.pin_result else (200, 200, 200)),
+        (f"ID CARD    : {'GENERATED' if auth.id_card else 'PENDING'}", (0, 255, 0) if auth.id_card else (200, 200, 200)),
+        (f"ACCESS     : {auth.access_status}", (0, 255, 0) if auth.access_status == 'ACCESS GRANTED' else (0, 255, 255)),
+        ("PRIVACY    : LOCAL ONLY", (200, 200, 200)),
+    ]
+    text_y = panel_y + 22
+    for text, color in lines:
+        cv2.putText(frame, text, (panel_x + 10, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.46, color, 1)
+        text_y += 22
+
+    if auth.show_card:
+        card = auth.id_card or auth.profile["id_card"]
+        card_x, card_y, card_w, card_h = 10, height - 145, 330, 135
+        cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), (0, 0, 0), -1)
+        cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), (0, 255, 255), 1)
+        card_lines = ["DIGITAL ID CARD", auth.profile["display_name"], card["card_id"], card["clearance"]]
+        for index, text in enumerate(card_lines):
+            cv2.putText(frame, text, (card_x + 12, card_y + 25 + index * 25), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 255), 1)
+        if auth.card_portrait is not None:
+            portrait = cv2.resize(auth.card_portrait, (74, 84))
+            frame[card_y + 12:card_y + 96, card_x + card_w - 86:card_x + card_w - 12] = portrait
+            cv2.rectangle(frame, (card_x + card_w - 86, card_y + 12),
+                          (card_x + card_w - 12, card_y + 96), (0, 255, 255), 1)
+        cv2.putText(frame, "LOCAL FICTIONAL PROFILE", (card_x + 12, card_y + 120), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
+
+
+def draw_provisioning_overlay(frame, auth):
+    """Display the local fictional profile creation progress in existing HUD colors."""
+    if not auth.provisioning_active:
+        return
+    height, width = frame.shape[:2]
+    panel_w, panel_h = 430, 115
+    panel_x, panel_y = width // 2 - panel_w // 2, height - 150
+    cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h), (0, 0, 0), -1)
+    cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h), (0, 255, 0), 1)
+    cv2.putText(frame, "LOCAL PROFILE PROVISIONING", (panel_x + 14, panel_y + 27),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 255, 0), 1)
+    cv2.putText(frame, auth.provisioning_status, (panel_x + 14, panel_y + 55),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.54, (0, 255, 255), 1)
+    bar_x, bar_y, bar_w = panel_x + 14, panel_y + 76, panel_w - 28
+    cv2.rectangle(frame, (bar_x, bar_y), (bar_x + bar_w, bar_y + 14), (70, 70, 70), -1)
+    cv2.rectangle(frame, (bar_x, bar_y), (bar_x + int(bar_w * auth.provisioning_progress), bar_y + 14),
+                  (0, 255, 0), -1)
+    cv2.putText(frame, f"STEP {auth.provisioning_step + 1}/{len(auth.provision_steps)}",
+                (panel_x + 14, panel_y + 108), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (200, 200, 200), 1)
+
+
+def draw_face_scan_overlay(frame, auth):
+    """Draw the real Face Landmarker detection result in the current HUD style."""
+    if auth.face_box is None:
+        return
+    x1, y1, x2, y2 = auth.face_box
+    color = (0, 255, 0) if auth.liveness_passed else (0, 255, 255)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+    label = "PRIMARY_USER / VERIFIED" if auth.liveness_passed else "PRIMARY_USER / LIVENESS SCAN"
+    cv2.putText(frame, label, (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 1)
+
+
+def draw_hand_mesh(frame, hand_landmarks_list):
+    """Draw MediaPipe's 21-point hand mesh in the existing scan-overlay style."""
+    height, width = frame.shape[:2]
+    connections = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8),
+                   (0, 9), (9, 10), (10, 11), (11, 12), (0, 13), (13, 14), (14, 15),
+                   (15, 16), (0, 17), (17, 18), (18, 19), (19, 20))
+    for landmarks in hand_landmarks_list:
+        points = [(int(landmark.x * width), int(landmark.y * height)) for landmark in landmarks]
+        for start, end in connections:
+            cv2.line(frame, points[start], points[end], (0, 255, 255), 1)
+        for point in points:
+            cv2.circle(frame, point, 2, (0, 255, 0), -1)
+
 def draw_hud(frame, turret, targets, primary, aim_mode_idx, manager):
     H, W = frame.shape[:2]
     cx, cy = W // 2, H // 2
@@ -294,7 +381,7 @@ def draw_mediapipe_mesh(frame, face_landmarks_list):
             cv2.circle(frame, (int(l_iris.x * W), int(l_iris.y * H)), 3, (0, 0, 255), -1)
             cv2.circle(frame, (int(r_iris.x * W), int(r_iris.y * H)), 3, (0, 0, 255), -1)
 
-def draw_registration_ui(frame, progress):
+def draw_registration_ui(frame, progress, instruction="ALIGN FACE", status="WAITING"):
     """
     Overlay for Registration Mode.
     progress: 0.0 to 1.0
@@ -330,11 +417,11 @@ def draw_registration_ui(frame, progress):
     
     # Text
     if progress < 1.0:
-        text = f"SCANNING FACE... {int(progress*100)}%"
-        sub = "Turn head slightly left/right"
+        text = f"REGISTER FACE... {int(progress*100)}%"
+        sub = f"ACTION: {instruction} | {status}"
     else:
-        text = "REGISTRATION COMPLETE"
-        sub = "Identity: COMMANDER saved."
+        text = "POSE SEQUENCE COMPLETE"
+        sub = "Finalizing local primary_user profile."
         
     cv2.putText(frame, text, (bx, by - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
     cv2.putText(frame, sub, (bx, by + bar_h + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1)

@@ -1,7 +1,7 @@
-# 🛡️ Safe Turret System (AI-Powered)
+# Local Authentication Simulation
 
-> **A real-time, computer vision-based tracking and simulated turret control system.**
-> *Powered by YOLOv11 Pose Estimation, MediaPipe Face Mesh, and dlib ResNet identity persistence.*
+> **A fully local, fictional camera-based security-authentication simulation.**
+> *It has no network access, external accounts, or real access-control integration.*
 
 ---
 
@@ -23,6 +23,13 @@
 ---
 
 ## ✨ Features
+
+- **Local authentication flow** — The single fictional `primary_user` is backed by `data/primary_user.json`; PIN attempts and simulated access checks are recorded only in `data/access_logs.json`.
+- **Live camera + real landmarks** — MediaPipe Face Landmarker processes the camera feed and supplies the mesh plus local liveness signals (motion, blink, head tilt, landmark change).
+- **Hand mesh + gestures** — MediaPipe Gesture Recognizer draws 21-point hand meshes and recognizes local gestures such as closed fist, open palm, thumb up, and victory. YOLO pose additionally reports a raised hand.
+- **Facial movement signals** — The HUD shows measured smile and brow movement values. These are not emotion, intent, or access-control assessments.
+- **Digital ID card + PIN** — Press `p`, enter the demonstration PIN `0426`, then press Enter after face and liveness verification. The simulation replaces the employee-template portrait with the current local camera portrait and writes `data/primary_user_id_card.json`; press `i` to show or hide the card.
+- **Privacy by design** — Camera frames are processed in-process. No frames, biometrics, or logs leave the computer.
 
 - **🎯 Keypoint-Driven Targeting** — Aims at specific body parts (forehead, chest, knees) using YOLOv11 pose keypoints, not just bbox centers. Each mode has a fallback chain that degrades gracefully when keypoints are occluded.
 - **🤖 MediaPipe Face Mesh** — 478-landmark Iron Man-style HUD overlay. Runs only when a target is locked to keep the idle frame budget low.
@@ -77,6 +84,7 @@ This is **required** before first run and is gitignored.
 
 ```bash
 curl -L -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+curl -L -o gesture_recognizer.task https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task
 ```
 
 `yolo11n-pose.pt` downloads automatically on first run.
@@ -88,6 +96,11 @@ curl -L -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/
 ```bash
 python main.py
 ```
+
+Before the camera starts, the terminal asks for camera index, capture resolution,
+YOLO inference size, a local session label, and optional debug output. Press Enter
+at any prompt to keep its displayed default. These values configure only this local
+simulation; the PIN remains in the OpenCV window and is never entered in the terminal.
 
 A window titled **"Safe Turret Sim"** opens. **Click the window** to give it keyboard focus before pressing keys — OpenCV doesn't capture input unless its window is focused.
 
@@ -106,27 +119,30 @@ There is no test suite, no lint config, and no headless mode. The display window
 | `3`   | Aim mode → **NON_LETHAL**    | Knee midpoint, falling back to hips→feet halfway.                     |
 | `m`   | Toggle **AUTO ↔ MANUAL**     | Switching to manual locks onto the current primary.                   |
 | `TAB` | Cycle target (manual only)   | Cycles through visible `yolo_id`s. Safe-zone targets are skipped.     |
-| `r`   | **Hold ~2s** to register face | See [registration flow](#-registering-a-trusted-identity).           |
+| `r`   | Start face registration | Press once; follow the on-screen forward, left, right, up, and down poses. |
+| `ESC` | Cancel face registration | Stops the active local registration scan. |
+| `p`   | Toggle PIN entry | Enter digits, Backspace to correct, and Enter to verify locally. |
+| `i`   | Toggle digital ID card | Shows the local `primary_user` fictional ID card. |
 | `q`   | Quit                         | Cleanly releases camera and closes the window.                        |
 
-Tap-and-hold `r`: each press resets a 0.5s grace window, so light tapping or steady holding both work.
+After successful face registration, the scan returns to the normal camera view. Press `p`, enter the local demonstration PIN `0426`, and press Enter to issue or refresh the fictional `primary_user` ID card. This is a local profile-template transfer only; it has no connection to real security systems.
 
 ---
 
-## 🆔 Registering a Trusted Identity
+## 🆔 Registering the Local User
 
-Registration encodes your face into a centroid and stores it as `COMMANDER`. Once registered, any track matching that centroid (within a strict 0.5 distance) will be labeled `COMMANDER` instead of a generic `ID-NN`.
+Registration collects a local face-encoding centroid for the single fictional user `primary_user`. It is used only by this local simulation.
 
 **Procedure:**
 
 1. Stand alone in front of the camera so you are the primary target (look for the red `[ENGAGED]` bracket).
-2. Hold `r`. A scanning UI overlays the screen with a progress bar.
-3. Move your head **slightly left / right / up / down** during the 2-second window. The system samples ~20 face crops and averages them.
+2. Press `r` once. The scanning UI remains open while the sequence is active.
+3. Hold each requested pose until it is captured: face forward, left, right, up, then down. Each pose requires roughly 1.2 seconds of stable landmark tracking, so the complete sequence takes noticeably longer than a simple timer.
 4. Watch for one of:
    - **`FINALIZING…`** (cyan): scanning is done, the encoder is still processing the last few samples. Wait 1–2 seconds.
-   - **`REGISTERED`** (green): success. Console prints `[IDENTITY] Registered Trusted Identity: COMMANDER (N total samples)`.
-   - **`KEEP FACE STEADY`** (red): fewer than 3 face crops were successfully encoded. Release `r`, recenter, improve lighting, try again.
-5. Release `r`. Within ~1s your track's label flips from `ID-NN` to `COMMANDER` (the identity cache is invalidated on registration so existing locks re-evaluate immediately).
+    - **`REGISTERED`** (green): success. Console prints `[IDENTITY] Registered primary_user with N pose samples.`
+    - **`MOVE CLOSER`** or **`CENTER FACE`**: improve the scan framing before continuing.
+5. After the success confirmation, the local gallery is refreshed so the current track can be re-evaluated as `primary_user`. Press `Esc` to cancel an active scan.
 
 **Re-registration appends to the gallery** (capped at 10 samples). Subsequent holds of `r` improve match reliability rather than overwriting prior data.
 

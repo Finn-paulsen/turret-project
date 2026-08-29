@@ -1,0 +1,33 @@
+{
+  "employee_id": "SIM-EMP-2048",
+  "full_name": "TEMPLATE EMPLOYEE",
+  "role": "SECURITY OPERATIONS TRAINEE",
+  "department": "TRAINING & ACCESS CONTROL",
+  "clearance_level": "SIMULATED LEVEL 2",
+  "access_zones": [
+    "ZONE-A_ENTRY",
+    "ZONE-B_GENERAL",
+    "ZONE-C_TRAINING"
+  ],
+  "id_card_status": "TEMPLATE_ONLY",
+  "profile_origin": "FICTIONAL SOURCE TEMPLATE",
+  "facility_assignment": "SIMULATED AIRPORT TERMINAL",
+  "permissions": {
+    "door_access": true,
+    "equipment_access": false,
+    "restricted_area_access": false,
+    "database_write": false,
+    "database_read": true
+  },
+  "biometric_template": {
+    "face_vector": "TEMPLATE_VECTOR",
+    "liveness_requirements": "STANDARD_SIMULATION",
+    "last_verification": "NONE"
+  },
+  "audit_log": [
+    {
+      "event": "PROFILE_TEMPLATE_CREATED",
+      "timestamp": "SIM-TS-0001"
+    }
+  ]
+}

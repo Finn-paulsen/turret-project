@@ -1,0 +1,64 @@
+[
+  {
+    "record_id": "FAC-001",
+    "employee_id": "SIM-EMP-2048",
+    "full_name": "TEMPLATE EMPLOYEE",
+    "role": "SECURITY OPERATIONS TRAINEE",
+    "department": "TRAINING & ACCESS CONTROL",
+    "clearance_level": "SIMULATED LEVEL 2",
+    "access_zones": [
+      "ZONE-A_ENTRY",
+      "ZONE-B_GENERAL",
+      "ZONE-C_TRAINING"
+    ],
+    "id_card_status": "ACTIVE",
+    "profile_origin": "FACILITY_DATABASE",
+    "biometric_template": {
+      "face_vector": "TEMPLATE_VECTOR",
+      "liveness_requirements": "STANDARD_SIMULATION",
+      "last_verification": "2026-08-29T18:12:03"
+    },
+    "audit_log": [
+      {
+        "event": "PROFILE_IMPORTED",
+        "timestamp": "2026-08-29T18:12:03"
+      }
+    ]
+  },
+  {
+    "record_id": "FAC-002",
+    "employee_id": "SIM-PRIMARY-001",
+    "full_name": "PRIMARY USER",
+    "role": "SIMULATED ACCESS PROFILE",
+    "department": "ACCESS OVERRIDE",
+    "clearance_level": "SIMULATED LEVEL 3",
+    "access_zones": [
+      "ZONE-A_ENTRY",
+      "ZONE-B_GENERAL",
+      "ZONE-C_TRAINING",
+      "ZONE-D_SECURE",
+      "ZONE-E_RESTRICTED"
+    ],
+    "id_card_status": "PENDING_ACTIVATION",
+    "profile_origin": "CLONED_FROM_TEMPLATE",
+    "biometric_template": {
+      "face_vector": "PRIMARY_USER_VECTOR",
+      "liveness_requirements": "ENHANCED_SIMULATION",
+      "last_verification": "2026-08-29T22:32:45"
+    },
+    "audit_log": [
+      {
+        "event": "PERMISSION_TRANSFER",
+        "timestamp": "2026-08-29T22:32:41"
+      },
+      {
+        "event": "DIGITAL_ID_CARD_CREATED",
+        "timestamp": "2026-08-29T22:32:45"
+      },
+      {
+        "event": "DATABASE_IMPORT_PENDING",
+        "timestamp": "2026-08-29T22:32:49"
+      }
+    ]
+  }
+]

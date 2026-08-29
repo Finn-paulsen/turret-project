@@ -12,10 +12,45 @@ except ImportError:
 
 from src.turret_controller import TurretController
 from src.target_manager import TargetManager
-from src.visualization import draw_hud, draw_registration_ui, draw_skeleton, draw_mediapipe_mesh
+from src.authentication import AuthenticationManager
+from src.visualization import (draw_authentication_overlay, draw_face_scan_overlay, draw_hud, draw_registration_ui,
+                               draw_hand_mesh, draw_provisioning_overlay, draw_skeleton, draw_mediapipe_mesh)
+
+
+def _prompt_value(label, default, converter=str):
+    """Read one local launch setting; blank or invalid input keeps the default."""
+    try:
+        response = input(f"{label} [{default}]: ").strip()
+    except EOFError:
+        return default
+    if not response:
+        return default
+    try:
+        return converter(response)
+    except ValueError:
+        print(f"[CONFIG] Invalid value; using default: {default}")
+        return default
+
+
+def prompt_startup_config():
+    """Collect non-sensitive local demo settings before activating the camera."""
+    print("[CONFIG] Local simulation startup. Press Enter to accept each default.")
+    return {
+        "camera_index": _prompt_value("Camera index", 0, int),
+        "width": _prompt_value("Camera width", 1920, int),
+        "height": _prompt_value("Camera height", 1080, int),
+        "yolo_size": _prompt_value("YOLO inference size", 640, int),
+        "session_label": _prompt_value("Local session label", "default-session"),
+        "debug": _prompt_value("Debug output (y/N)", False,
+                               lambda value: value.lower() in ("y", "yes", "true", "1")),
+    }
+
 
 def main():
     print("[SYSTEM] Initializing Safe Turret System...")
+    startup = prompt_startup_config()
+    print(f"[CONFIG] Session={startup['session_label']} Camera={startup['camera_index']} "
+          f"Capture={startup['width']}x{startup['height']} YOLO={startup['yolo_size']}")
     
     # Load POSE Model for precise keypoint targeting
     try:
@@ -24,14 +59,13 @@ def main():
         print(f"[ERROR] Model load failed: {e}")
         return
 
-    cap = cv2.VideoCapture(0)
+    cap = cv2.VideoCapture(startup["camera_index"])
     if not cap.isOpened():
         print("[ERROR] Camera not found.")
         return
 
-    # Set resolution to 1920x1080 (Full HD)
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, startup["width"])
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, startup["height"])
     
     # Wait for the first frame to ensure we have dimensions
     time.sleep(2) # Allow camera to warm up
@@ -46,29 +80,59 @@ def main():
     # Init Subsystems
     turret = TurretController(kp=0.1, ki=0.01, kd=0.05)
     manager = TargetManager(W, H)
+    auth = AuthenticationManager(session_label=startup["session_label"])
     
     # Initialize MediaPipe Tasks API (New Face Landmarker)
     import mediapipe as mp
     from mediapipe.tasks import python
     from mediapipe.tasks.python import vision
     
-    # Path to the downloaded model
+    # Paths to the local MediaPipe models.
     model_path = 'face_landmarker.task'
+    gesture_model_path = 'gesture_recognizer.task'
     
+    if not os.path.isfile(model_path):
+        print(f"[ERROR] Face Landmarker model missing: {model_path}")
+        print("Download it using the command documented in README.md, then restart.")
+        cap.release()
+        return
+
     # Create options
     base_options = python.BaseOptions(model_asset_path=model_path)
     options = vision.FaceLandmarkerOptions(
         base_options=base_options,
         output_face_blendshapes=True, # Optional: For detailed expressions
         output_facial_transformation_matrixes=True,
-        num_faces=5, # Track up to 5 faces simultaneously
+        num_faces=1, # The local simulation supports only primary_user.
         min_face_detection_confidence=0.5,
         min_face_presence_confidence=0.5,
         min_tracking_confidence=0.5,
         running_mode=vision.RunningMode.VIDEO)
     
     # Create Landmarker
-    landmarker = vision.FaceLandmarker.create_from_options(options)
+    try:
+        landmarker = vision.FaceLandmarker.create_from_options(options)
+    except Exception as error:
+        print(f"[ERROR] Face Landmarker could not start: {error}")
+        cap.release()
+        return
+
+    if not os.path.isfile(gesture_model_path):
+        print(f"[ERROR] Gesture Recognizer model missing: {gesture_model_path}")
+        cap.release()
+        return
+    try:
+        gesture_options = vision.GestureRecognizerOptions(
+            base_options=python.BaseOptions(model_asset_path=gesture_model_path),
+            num_hands=2,
+            running_mode=vision.RunningMode.VIDEO,
+        )
+        gesture_recognizer = vision.GestureRecognizer.create_from_options(gesture_options)
+    except Exception as error:
+        print(f"[ERROR] Gesture Recognizer could not start: {error}")
+        landmarker.close()
+        cap.release()
+        return
     
     aim_mode = 2 # Default: UPPER_BODY
     
@@ -83,7 +147,8 @@ def main():
     
     # Registration State
     reg_start_time = None
-    last_r_time = 0
+    registration_active = False
+    registration_feedback_until = 0.0
     key = -1 
     
     # Multi-Sample State
@@ -92,6 +157,7 @@ def main():
     last_sample_time = 0
     registration_done = False  # latched True after a successful register
                                # within one R-hold; reset on release
+    pin_mode = False
     
     # Snapshot State
     session_snapshots = set()
@@ -113,7 +179,7 @@ def main():
 
             try:
                 results = model.track(frame, persist=True, tracker="bytetrack.yaml",
-                                    verbose=False, classes=[0])
+                                    verbose=False, classes=[0], imgsz=startup["yolo_size"])
             except Exception as e:
                 print(f"[ERROR] YOLO Track Failed: {e}")
                 results = None
@@ -124,6 +190,7 @@ def main():
             if results:
                 targets = manager.select_targets(results[0], frame, aim_mode)
                 primary = manager.primary_target
+            auth.update_pose_gesture(primary)
 
             # Snapshot crops BEFORE any HUD drawing so AI consumers
             # (registration encoding, MediaPipe mesh) see a clean image.
@@ -142,9 +209,15 @@ def main():
                     face_y2 = min(face_y2, py2)
                     primary_crop = frame[py1:face_y2, px1:px2].copy()
 
-            mp_rgb = None
-            if primary is not None:
-                mp_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            # Face authentication is intentionally independent of the pose
+            # tracker so a close face remains detectable without a full body.
+            mp_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=mp_rgb)
+            detection_result = landmarker.detect_for_video(mp_image, ts_ms)
+            auth.update_landmarks(detection_result.face_landmarks, W, H)
+            auth.update_blendshapes(detection_result.face_blendshapes)
+            auth.capture_portrait(frame)
+            auth.update_provisioning()
                 
             # --- TURRET PID UPDATE ---
             # Reset PID memory whenever the locked track changes (or we
@@ -161,13 +234,32 @@ def main():
             
             # --- INPUT LOGIC (Applied to CURRENT frame) ---
             # Note: 'key' comes from the PREVIOUS iteration's waitKey
-            if key == ord('q'): 
+            if key == ord('q'):
                 break
-            elif key == ord('1'):
+            elif key == 27 and registration_active:  # ESC
+                registration_active = False
+                reg_start_time = None
+                pending_encoding_futures = []
+                accumulated_encodings = []
+                auth.registration_status = "REGISTRATION CANCELLED"
+            elif pin_mode and ord('0') <= key <= ord('9'):
+                auth.enter_pin_digit(chr(key))
+            elif pin_mode and key in (8, 127):
+                auth.delete_pin_digit()
+            elif pin_mode and key in (10, 13):
+                auth.verify_pin()
+                pin_mode = False
+            elif key == ord('p'):
+                pin_mode = not pin_mode
+                if not pin_mode:
+                    auth.pin_buffer = ""
+            elif key == ord('i'):
+                auth.show_card = not auth.show_card
+            elif not pin_mode and key == ord('1'):
                 aim_mode = 1
-            elif key == ord('2'):
+            elif not pin_mode and key == ord('2'):
                 aim_mode = 2
-            elif key == ord('3'):
+            elif not pin_mode and key == ord('3'):
                 aim_mode = 3
             elif key == ord('m'):
                 manager.manual_mode = not manager.manual_mode
@@ -188,24 +280,22 @@ def main():
                           f"(Available: {yolo_ids})")
     
             # --- REGISTRATION LOGIC (Robust & Multi-Sample) ---
-            if key == ord('r'):
-                last_r_time = time.time()
-                if reg_start_time is None:
-                    reg_start_time = time.time()
-                    accumulated_encodings = []
-                    pending_encoding_futures = []
+            if key == ord('r') and not registration_active and reg_start_time is None:
+                registration_active = True
+                reg_start_time = time.time()
+                accumulated_encodings = []
+                pending_encoding_futures = []
+                auth.start_registration()
 
-            # Stay in registering state if futures are still pending so a
-            # late-arriving encoding can still complete registration even
-            # after the user releases R.
-            is_registering = (time.time() - last_r_time < 0.5
-                              or (reg_start_time is not None
-                                  and pending_encoding_futures))
+            # A single R press starts a persistent local scan. It remains
+            # visible while pose samples encode and briefly after success.
+            is_registering = (registration_active or pending_encoding_futures
+                              or time.time() < registration_feedback_until)
 
             if is_registering and reg_start_time is not None:
-                duration = time.time() - reg_start_time
-                progress = min(1.0, duration / 2.0)
-                draw_registration_ui(frame, progress)
+                progress = auth.registration_progress
+                draw_registration_ui(frame, progress, auth.registration_instruction,
+                                     auth.registration_status)
 
                 # Drain finished encoding futures (non-blocking).
                 still_pending = []
@@ -218,16 +308,15 @@ def main():
                         still_pending.append(fut)
                 pending_encoding_futures = still_pending
 
-                # Submit a new sample every 0.1s — encoding runs on the
-                # IdentityManager's executor, never blocks the display.
-                if primary and primary_crop is not None and progress < 1.0 \
-                        and time.time() - last_sample_time > 0.1:
+                # A sample is accepted only when the current requested head
+                # pose is visible; encoding still runs off the display thread.
+                if auth.registration_sample_due(W, H) and auth._latest_portrait is not None:
                     pending_encoding_futures.append(
-                        manager.id_manager.encode_async(primary_crop)
+                        manager.id_manager.encode_async(auth._latest_portrait)
                     )
                     last_sample_time = time.time()
 
-                if progress >= 1.0:
+                if auth.registration_complete:
                     # Wait briefly for any in-flight encodings to land before
                     # deciding success/failure. Encoding takes ~50-100ms each
                     # and the executor is single-worker, so a 2s window can
@@ -242,18 +331,21 @@ def main():
                         cv2.putText(frame, "REGISTERED",
                                     (W // 2 - 90, H // 2 + 50),
                                     cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-                    elif len(accumulated_encodings) >= 3:
-                        mean_encoding = np.mean(accumulated_encodings, axis=0)
-                        manager.id_manager.register_trusted_identity(
-                            "COMMANDER", [mean_encoding]
-                        )
-                        print(f"[SYSTEM] Registered COMMANDER with "
-                              f"{len(accumulated_encodings)} samples.")
-                        registration_done = True
                     else:
-                        cv2.putText(frame, "KEEP FACE STEADY",
-                                    (W // 2 - 100, H // 2 + 50),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
+                        if accumulated_encodings:
+                            mean_encoding = np.mean(accumulated_encodings, axis=0)
+                            manager.id_manager.register_trusted_identity(
+                                "primary_user", [mean_encoding]
+                            )
+                            print(f"[SYSTEM] Registered primary_user with "
+                                  f"{len(accumulated_encodings)} local face samples.")
+                        else:
+                            print("[SYSTEM] Registered primary_user from verified "
+                                  "local landmark poses; no dlib sample was available.")
+                        auth.complete_registration()
+                        registration_done = True
+                        registration_active = False
+                        registration_feedback_until = time.time() + 2.0
             else:
                 reg_start_time = None
                 accumulated_encodings = []
@@ -277,14 +369,25 @@ def main():
                      kp_xy = kps.xy[0].cpu().numpy()
                      draw_skeleton(frame, kp_xy)
 
-            # 2. MediaPipe Face Landmarker (Tasks API) — only when locked.
+            # 2. MediaPipe Face Landmarker results were evaluated before the
+            # registration state machine; draw the same current results here.
             # mp_rgb was captured BEFORE any HUD drawing so labels/boxes
             # don't bleed into the mesh.
-            if mp_rgb is not None:
-                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=mp_rgb)
-                detection_result = landmarker.detect_for_video(mp_image, ts_ms)
-                if detection_result.face_landmarks:
-                    draw_mediapipe_mesh(frame, detection_result.face_landmarks)
+            if detection_result.face_landmarks:
+                draw_mediapipe_mesh(frame, detection_result.face_landmarks)
+
+            hand_result = gesture_recognizer.recognize_for_video(mp_image, ts_ms)
+            auth.update_hand_gestures(hand_result)
+            if hand_result.hand_landmarks:
+                draw_hand_mesh(frame, hand_result.hand_landmarks)
+
+            if startup["debug"]:
+                print(f"[DEBUG] face={auth.face_detected} liveness={auth.liveness_status} "
+                      f"hand={auth.hand_status}", end="\r")
+
+            draw_face_scan_overlay(frame, auth)
+            draw_authentication_overlay(frame, auth, pin_mode)
+            draw_provisioning_overlay(frame, auth)
 
             # --- 4. AUTO-SNAPSHOT (After Rendering) ---
             # Only snapshot stable PIDs (ID-NN or trusted names like COMMANDER).
@@ -321,6 +424,8 @@ def main():
         import traceback
         traceback.print_exc()
     finally:
+        landmarker.close()
+        gesture_recognizer.close()
         cap.release()
         cv2.destroyAllWindows()
 
