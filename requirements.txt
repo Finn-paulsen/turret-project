@@ -3,3 +3,4 @@ numpy
 ultralytics
 face_recognition
 mediapipe
+setuptools<81
