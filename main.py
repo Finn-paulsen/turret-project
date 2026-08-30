@@ -1,3 +1,4 @@
+import argparse
 import os
 import cv2
 import numpy as np
@@ -5,20 +6,20 @@ import time
 try:
     from ultralytics import YOLO
 except ImportError:
-    print("\n[ERROR] 'ultralytics' library not found.")
-    print("Please run: pip install ultralytics")
-    print("Then try running this script again.\n")
-    exit(1)
+    YOLO = None
 
 from src.turret_controller import TurretController
 from src.target_manager import TargetManager
 from src.authentication import AuthenticationManager
 from src.visualization import (draw_authentication_overlay, draw_face_scan_overlay, draw_hud, draw_registration_ui,
-                               draw_hand_mesh, draw_provisioning_overlay, draw_skeleton, draw_mediapipe_mesh)
+                               draw_hand_mesh, draw_permission_comparison_overlay, draw_provisioning_overlay,
+                               draw_skeleton, draw_mediapipe_mesh)
 
 
-def _prompt_value(label, default, converter=str):
-    """Read one local launch setting; blank or invalid input keeps the default."""
+def _prompt_value(label, default, converter=str, interactive=True):
+    """Read one launch setting; blank or invalid input keeps the default."""
+    if not interactive:
+        return default
     try:
         response = input(f"{label} [{default}]: ").strip()
     except EOFError:
@@ -32,25 +33,58 @@ def _prompt_value(label, default, converter=str):
         return default
 
 
-def prompt_startup_config():
-    """Collect non-sensitive local demo settings before activating the camera."""
-    print("[CONFIG] Local simulation startup. Press Enter to accept each default.")
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Facility face-recognition game module"
+    )
+    parser.add_argument("--camera", dest="camera_index", type=int, default=None)
+    parser.add_argument("--width", type=int, default=None)
+    parser.add_argument("--height", type=int, default=None)
+    parser.add_argument("--yolo-size", type=int, default=None)
+    parser.add_argument("--session", dest="session_label", default=None)
+    parser.add_argument("--auth-mode", type=str.upper, choices=("FACE", "PIN"), default=None)
+    parser.add_argument("--database", dest="database_path", default=None)
+    parser.add_argument("--match-tolerance", type=float, default=None)
+    parser.add_argument("--trusted-tolerance", type=float, default=None)
+    parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--no-prompt", action="store_true",
+                        help="Use defaults/CLI values without interactive terminal prompts")
+    return parser.parse_args()
+
+
+def prompt_startup_config(cli):
+    """Collect local game-module settings before activating the camera."""
+    interactive = not cli.no_prompt
+    print("[CONFIG] Face recognition startup. Press Enter to accept each default.")
+    value = lambda supplied, fallback: fallback if supplied is None else supplied
     return {
-        "camera_index": _prompt_value("Camera index", 0, int),
-        "width": _prompt_value("Camera width", 1920, int),
-        "height": _prompt_value("Camera height", 1080, int),
-        "yolo_size": _prompt_value("YOLO inference size", 640, int),
-        "session_label": _prompt_value("Local session label", "default-session"),
-        "debug": _prompt_value("Debug output (y/N)", False,
-                               lambda value: value.lower() in ("y", "yes", "true", "1")),
+        "camera_index": _prompt_value("Camera index", value(cli.camera_index, 0), int, interactive),
+        "width": _prompt_value("Camera width", value(cli.width, 1920), int, interactive),
+        "height": _prompt_value("Camera height", value(cli.height, 1080), int, interactive),
+        "yolo_size": _prompt_value("YOLO inference size", value(cli.yolo_size, 640), int, interactive),
+        "session_label": _prompt_value("Session label", value(cli.session_label, "default-session"), str, interactive),
+        "auth_mode": _prompt_value(
+            "Authentication mode (FACE/PIN)", value(cli.auth_mode, "FACE"),
+            lambda item: "PIN" if item.strip().upper() == "PIN" else "FACE", interactive,
+        ),
+        "database_path": _prompt_value(
+            "Facility database path", value(cli.database_path, "data/facility_database.json"), str, interactive
+        ),
+        "match_tolerance": _prompt_value("Face match tolerance (0.35-0.70)", value(cli.match_tolerance, 0.60), float, interactive),
+        "trusted_tolerance": _prompt_value("Trusted match tolerance (0.30-0.60)", value(cli.trusted_tolerance, 0.50), float, interactive),
+        "debug": _prompt_value("Debug output (y/N)", cli.debug, lambda item: item.lower() in ("y", "yes", "true", "1"), interactive),
     }
 
 
 def main():
-    print("[SYSTEM] Initializing Safe Turret System...")
-    startup = prompt_startup_config()
+    print("[SYSTEM] Initializing Facility Face Recognition...")
+    startup = prompt_startup_config(parse_args())
+    if YOLO is None:
+        print("[ERROR] 'ultralytics' library not found. Install requirements.txt first.")
+        return
     print(f"[CONFIG] Session={startup['session_label']} Camera={startup['camera_index']} "
-          f"Capture={startup['width']}x{startup['height']} YOLO={startup['yolo_size']}")
+          f"Capture={startup['width']}x{startup['height']} YOLO={startup['yolo_size']} "
+          f"Auth={startup['auth_mode']} DB={startup['database_path']}")
     
     # Load POSE Model for precise keypoint targeting
     try:
@@ -79,8 +113,17 @@ def main():
     
     # Init Subsystems
     turret = TurretController(kp=0.1, ki=0.01, kd=0.05)
-    manager = TargetManager(W, H)
-    auth = AuthenticationManager(session_label=startup["session_label"])
+    manager = TargetManager(
+        W,
+        H,
+        match_tolerance=max(0.35, min(0.70, startup["match_tolerance"])),
+        trusted_tolerance=max(0.30, min(0.60, startup["trusted_tolerance"])),
+    )
+    auth = AuthenticationManager(
+        session_label=startup["session_label"],
+        auth_mode=startup["auth_mode"],
+        facility_db_path=startup["database_path"],
+    )
     
     # Initialize MediaPipe Tasks API (New Face Landmarker)
     import mediapipe as mp
@@ -137,9 +180,10 @@ def main():
     aim_mode = 2 # Default: UPPER_BODY
     
     print(f"[SYSTEM] Cam: {W}x{H}")
-    print("[SYSTEM] Mode: PRECISE POSE TRACKING + MP TASKS API")
+    print("[SYSTEM] Mode: FACE RECOGNITION + MP TASKS API")
     print("[CONTROL] Keys: '1'=Head, '2'=Upper Body, '3'=Non-Lethal")
     print("[CONTROL] Keys: 'm'=Toggle Manual/Auto, 'TAB'=Cycle Targets")
+    print("[CONTROL] Keys: 'r'=Register Face, 'c'=Compare Permissions, 'u'=Import ID Card")
 
     # Timestamp for MP (monotonic in ms)
     # import time (Removed: Global import used)
@@ -249,10 +293,15 @@ def main():
             elif pin_mode and key in (10, 13):
                 auth.verify_pin()
                 pin_mode = False
-            elif key == ord('p'):
+            elif key == ord('p') and auth.pin_required:
                 pin_mode = not pin_mode
                 if not pin_mode:
                     auth.pin_buffer = ""
+            elif key == ord('c'):
+                auth.compare_permissions()
+                auth.show_permission_diff = not auth.show_permission_diff
+            elif key == ord('u'):
+                auth.reimport_card()
             elif key == ord('i'):
                 auth.show_card = not auth.show_card
             elif not pin_mode and key == ord('1'):
@@ -387,6 +436,7 @@ def main():
 
             draw_face_scan_overlay(frame, auth)
             draw_authentication_overlay(frame, auth, pin_mode)
+            draw_permission_comparison_overlay(frame, auth)
             draw_provisioning_overlay(frame, auth)
 
             # --- 4. AUTO-SNAPSHOT (After Rendering) ---
@@ -426,6 +476,7 @@ def main():
     finally:
         landmarker.close()
         gesture_recognizer.close()
+        manager.id_manager.close()
         cap.release()
         cv2.destroyAllWindows()
 

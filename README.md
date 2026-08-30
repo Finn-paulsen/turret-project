@@ -1,7 +1,7 @@
-# Local Authentication Simulation
+# Facility Face Recognition
 
-> **A fully local, fictional camera-based security-authentication simulation.**
-> *It has no network access, external accounts, or real access-control integration.*
+> **A local, camera-based facility face-recognition game module.**
+> *The bundled facility link is a file-backed in-game adapter that can be replaced by the host game's own data layer.*
 
 ---
 
@@ -24,12 +24,13 @@
 
 ## ✨ Features
 
-- **Local authentication flow** — The single fictional `primary_user` is backed by `data/primary_user.json`; PIN attempts and simulated access checks are recorded only in `data/access_logs.json`.
-- **Live camera + real landmarks** — MediaPipe Face Landmarker processes the camera feed and supplies the mesh plus local liveness signals (motion, blink, head tilt, landmark change).
-- **Hand mesh + gestures** — MediaPipe Gesture Recognizer draws 21-point hand meshes and recognizes local gestures such as closed fist, open palm, thumb up, and victory. YOLO pose additionally reports a raised hand.
-- **Facial movement signals** — The HUD shows measured smile and brow movement values. These are not emotion, intent, or access-control assessments.
-- **Digital ID card + PIN** — Press `p`, enter the demonstration PIN `0426`, then press Enter after face and liveness verification. The simulation replaces the employee-template portrait with the current local camera portrait and writes `data/primary_user_id_card.json`; press `i` to show or hide the card.
-- **Privacy by design** — Camera frames are processed in-process. No frames, biometrics, or logs leave the computer.
+- **Local authentication flow** — The single `primary_user` is backed by `data/primary_user.json`, with optional PIN mode and an automatic face-only mode for a smoother game flow.
+- **Live camera + real landmarks** — MediaPipe Face Landmarker processes the camera feed and supplies the mesh plus liveness signals (motion, blink, head tilt, landmark change).
+- **Improved face registration** — Forward, left, right, up and down samples are quality-scored, held steady and stored as a trusted gallery so re-registration improves matching rather than replacing it.
+- **Expression telemetry** — Smile, brow, jaw and eye-widening blendshapes are combined into readable in-game states such as `NEUTRAL`, `POSITIVE`, `ALERT` and `SURPRISED`.
+- **Digital ID card + permission link** — After registration, the module can build a card from the live portrait, compare the active profile against the employee template, transfer the selected permissions and import the resulting record into the local facility database.
+- **Replaceable database adapter** — `src/local_database.py` isolates file-backed storage behind `FacilityDatabase`, so the game can later provide its own repository without touching the HUD.
+- **Privacy by design** — Camera frames and biometric encodings stay inside the running game module; the bundled database adapter performs local file I/O only.
 
 - **🎯 Keypoint-Driven Targeting** — Aims at specific body parts (forehead, chest, knees) using YOLOv11 pose keypoints, not just bbox centers. Each mode has a fallback chain that degrades gracefully when keypoints are occluded.
 - **🤖 MediaPipe Face Mesh** — 478-landmark Iron Man-style HUD overlay. Runs only when a target is locked to keep the idle frame budget low.
@@ -97,12 +98,25 @@ curl -L -o gesture_recognizer.task https://storage.googleapis.com/mediapipe-mode
 python main.py
 ```
 
-Before the camera starts, the terminal asks for camera index, capture resolution,
-YOLO inference size, a local session label, and optional debug output. Press Enter
-at any prompt to keep its displayed default. These values configure only this local
-simulation; the PIN remains in the OpenCV window and is never entered in the terminal.
+For reproducible terminal configuration, use for example:
 
-A window titled **"Safe Turret Sim"** opens. **Click the window** to give it keyboard focus before pressing keys — OpenCV doesn't capture input unless its window is focused.
+```bash
+python main.py --auth-mode FACE --database data/facility_database.json \
+  --match-tolerance 0.60 --trusted-tolerance 0.50 --session night-shift --no-prompt
+```
+
+Available startup parameters include `--camera`, `--width`, `--height`, `--yolo-size`,
+`--auth-mode FACE|PIN`, `--database`, `--match-tolerance`, `--trusted-tolerance`,
+`--session`, `--debug` and `--no-prompt`. In interactive mode the terminal asks for
+the same values and shows the current defaults.
+
+Before the camera starts, the terminal asks for camera index, capture resolution,
+YOLO inference size, session label, authentication mode, facility database path and
+recognition tolerances. Press Enter at any prompt to keep its displayed default.
+In `FACE` mode, registration starts the profile workflow without a PIN; `PIN` mode
+keeps the optional local PIN step in the OpenCV window.
+
+A window titled **"Facility Face Recognition"** opens. **Click the window** to give it keyboard focus before pressing keys — OpenCV doesn't capture input unless its window is focused.
 
 The app boots in **AUTO mode** with **aim mode 2 (UPPER_BODY)**.
 
@@ -121,17 +135,19 @@ There is no test suite, no lint config, and no headless mode. The display window
 | `TAB` | Cycle target (manual only)   | Cycles through visible `yolo_id`s. Safe-zone targets are skipped.     |
 | `r`   | Start face registration | Press once; follow the on-screen forward, left, right, up, and down poses. |
 | `ESC` | Cancel face registration | Stops the active local registration scan. |
-| `p`   | Toggle PIN entry | Enter digits, Backspace to correct, and Enter to verify locally. |
-| `i`   | Toggle digital ID card | Shows the local `primary_user` fictional ID card. |
+| `p`   | Toggle PIN entry | Only in `PIN` mode; Enter verifies locally. |
+| `c`   | Compare permissions | Opens a read-only active-profile/source-profile matrix. |
+| `u`   | Import ID card | Re-imports the current card into the configured facility database. |
+| `i`   | Toggle digital ID card | Shows the registered user's active profile card. |
 | `q`   | Quit                         | Cleanly releases camera and closes the window.                        |
 
-After successful face registration, the scan returns to the normal camera view. Press `p`, enter the local demonstration PIN `0426`, and press Enter to issue or refresh the fictional `primary_user` ID card. This is a local profile-template transfer only; it has no connection to real security systems.
+After successful face registration, `FACE` mode starts the visible profile workflow automatically. It loads the employee source profile, shows the permission matrix, transfers the configured access profile, creates the ID card and imports it into the configured facility database. In `PIN` mode, press `p`, enter the existing profile PIN, and press Enter first.
 
 ---
 
 ## 🆔 Registering the Local User
 
-Registration collects a local face-encoding centroid for the single fictional user `primary_user`. It is used only by this local simulation.
+Registration collects multiple local face-encoding samples for the `primary_user` trusted gallery. It is used only by this game module and is capped in memory by the identity manager.
 
 **Procedure:**
 
@@ -146,7 +162,7 @@ Registration collects a local face-encoding centroid for the single fictional us
 
 **Re-registration appends to the gallery** (capped at 10 samples). Subsequent holds of `r` improve match reliability rather than overwriting prior data.
 
-**Persistence:** trusted identities and the general gallery live in memory only. They are lost on restart.
+**Persistence:** the profile, card and facility record are written to the configured JSON paths. The transient recognition gallery remains in memory and is rebuilt when the module restarts.
 
 ---
 
@@ -218,7 +234,7 @@ runs/pose/track_<unix_ts>/imageN.jpg
 
 Transient `Trk-N` and `Scanning…` IDs are **not** snapshotted — this avoids the double-save that would otherwise happen when identity resolves mid-track.
 
-The directory is created at startup; `N` is a monotonic counter. Nothing else is persisted across sessions.
+The directory is created at startup; `N` is a monotonic counter. Profile metadata, the current portrait-backed ID card and the imported facility record are persisted at their configured JSON paths; the transient recognition gallery remains session-local.
 
 ---
 
@@ -236,8 +252,9 @@ The directory is created at startup; `N` is a monotonic counter. Nothing else is
     ├── config.py            # SAFE_ZONES, TURRET_LIMITS, AIM_MODES, PIXELS_PER_DEGREE.
     ├── target_manager.py    # Per-frame target list, primary selection, aim-point math.
     ├── identity_manager.py  # Async face recognition. Yolo-id → PID mapping. Trusted gallery.
-    ├── turret_controller.py # PID controller with anti-windup. Pan/tilt servo simulation.
-    ├── visualization.py     # draw_hud, draw_skeleton, draw_mediapipe_mesh, draw_registration_ui.
+    ├── local_database.py    # Replaceable file-backed facility database adapter.
+    ├── turret_controller.py # Existing PID controller for visual track response.
+    ├── visualization.py     # HUD, face scan, permission matrix and registration overlays.
     └── skeleton_constants.py# COCO keypoint indices and skeleton edge list.
 ```
 
@@ -251,7 +268,9 @@ Common runtime issues:
 
 - **`q` doesn't quit** — Window doesn't have keyboard focus. Click the OpenCV window first.
 - **Registration always shows `KEEP FACE STEADY`** — Face too small in the bbox or poor lighting. Move closer (face ≥ ~120 px tall) and improve lighting.
-- **`COMMANDER` never appears after registration** — Trusted threshold is strict (0.5). Re-register from a steady, well-lit pose; subsequent holds append to the gallery and improve match rate.
+- **Trusted face match is unstable** — Adjust `--trusted-tolerance` between `0.45` and `0.60`, improve lighting and re-register; subsequent scans append to the gallery and improve match stability.
+- **Permission matrix is empty** — Press `c` after startup or verify that the configured employee source profile exists.
+- **ID card is not imported** — Press `u` after a card exists, or check that the configured database path is writable.
 - **HUD stuttering when locked** — CPU bound. MediaPipe Face Landmarker on 1080p is the dominant cost; lower the resolution in `main.py:35-36` if needed.
 - **Wrong webcam** — App opens index 0. Edit `cv2.VideoCapture(0)` in `main.py` to use a different device.
 

@@ -4,44 +4,82 @@ from .config import SAFE_ZONES, AIM_MODES
 
 
 def draw_authentication_overlay(frame, auth, pin_mode):
-    """Render local authentication state using the existing HUD visual language."""
+    """Render face-authentication state in the existing HUD visual language."""
     height, width = frame.shape[:2]
     panel_x, panel_y = 10, 10
-    panel_w, panel_h = 290, 250
+    panel_w, panel_h = 305, 286
     cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h), (0, 0, 0), -1)
     cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h), (0, 255, 0), 1)
     lines = [
-        ("AUTHENTICATION SIM", (0, 255, 0)),
+        ("AUTHENTICATION CORE", (0, 255, 0)),
         ("CAMERA     : ACTIVE", (0, 255, 255)),
         (f"FACE MATCH : {'PRIMARY USER' if auth.face_detected else 'PROCESSING'}", (0, 255, 0)),
         (f"LIVENESS   : {auth.liveness_status}", (0, 255, 0) if auth.liveness_passed else (0, 255, 255)),
         (f"FACIAL     : {auth.facial_status}", (0, 255, 255)),
+        (f"EXPRESSION : {auth.expression_state}", (0, 255, 255)),
         (f"SIGNALS    : {auth.facial_metrics}", (200, 200, 200)),
+        (f"QUALITY    : {auth.face_quality:.0%}", (0, 255, 0) if auth.face_quality >= 0.60 else (0, 255, 255)),
         (f"HAND       : {auth.hand_status}", (0, 255, 0) if auth.hand_status != "NO HAND" else (200, 200, 200)),
-        (f"PIN        : {'INPUT ' + '*' * len(auth.pin_buffer) if pin_mode else ('VERIFIED' if auth.pin_result else ('READY' if auth.registration_enrolled else 'LOCKED'))}", (0, 255, 0) if auth.pin_result else (200, 200, 200)),
+        (f"AUTH MODE  : {auth.auth_mode}", (0, 255, 255)),
+        (f"PIN        : {'INPUT ' + '*' * len(auth.pin_buffer) if pin_mode else ('VERIFIED' if auth.pin_result else ('READY' if auth.registration_enrolled else 'LOCKED'))}"
+         if auth.pin_required else f"PIN        : FACE {('VERIFIED' if auth.pin_result else 'SCAN READY')}",
+         (0, 255, 0) if auth.pin_result else (200, 200, 200)),
         (f"ID CARD    : {'GENERATED' if auth.id_card else 'PENDING'}", (0, 255, 0) if auth.id_card else (200, 200, 200)),
-        (f"ACCESS     : {auth.access_status}", (0, 255, 0) if auth.access_status == 'ACCESS GRANTED' else (0, 255, 255)),
-        ("PRIVACY    : LOCAL ONLY", (200, 200, 200)),
+        (f"FACILITY   : {auth.database_status}", (0, 255, 0) if 'SYNCED' in auth.database_status else (200, 200, 200)),
+        (f"ACCESS     : {auth.access_status}", (0, 255, 0) if auth.access_status == 'ACCESS PROFILE UPDATED' else (0, 255, 255)),
     ]
-    text_y = panel_y + 22
+    text_y = panel_y + 20
     for text, color in lines:
-        cv2.putText(frame, text, (panel_x + 10, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.46, color, 1)
-        text_y += 22
+        cv2.putText(frame, text, (panel_x + 10, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, color, 1)
+        text_y += 19
 
     if auth.show_card:
         card = auth.id_card or auth.profile["id_card"]
-        card_x, card_y, card_w, card_h = 10, height - 145, 330, 135
+        card_x, card_y, card_w, card_h = 10, height - 155, 360, 145
         cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), (0, 0, 0), -1)
         cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), (0, 255, 255), 1)
-        card_lines = ["DIGITAL ID CARD", auth.profile["display_name"], card["card_id"], card["clearance"]]
+        permissions = card.get("permissions", {})
+        enabled = sum(bool(value) for value in permissions.values())
+        card_lines = [
+            "DIGITAL ID CARD",
+            auth.profile["display_name"],
+            card.get("card_id", "CARD--"),
+            card.get("clearance", "LEVEL 1"),
+            f"ZONES {len(card.get('access_zones', []))} / PERM {enabled}",
+        ]
         for index, text in enumerate(card_lines):
-            cv2.putText(frame, text, (card_x + 12, card_y + 25 + index * 25), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 255), 1)
+            cv2.putText(frame, text, (card_x + 12, card_y + 22 + index * 21), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (0, 255, 255), 1)
         if auth.card_portrait is not None:
             portrait = cv2.resize(auth.card_portrait, (74, 84))
             frame[card_y + 12:card_y + 96, card_x + card_w - 86:card_x + card_w - 12] = portrait
             cv2.rectangle(frame, (card_x + card_w - 86, card_y + 12),
                           (card_x + card_w - 12, card_y + 96), (0, 255, 255), 1)
-        cv2.putText(frame, "LOCAL FICTIONAL PROFILE", (card_x + 12, card_y + 120), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
+        cv2.putText(frame, "FACILITY PROFILE // ACTIVE", (card_x + 12, card_y + 137), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (200, 200, 200), 1)
+
+
+def draw_permission_comparison_overlay(frame, auth):
+    """Show an optional read-only permission matrix without changing the HUD layout."""
+    if not auth.show_permission_diff:
+        return
+    height, width = frame.shape[:2]
+    panel_x, panel_y, panel_w = 325, 10, 355
+    rows = auth.permission_diff[:7]
+    panel_h = 58 + max(1, len(rows)) * 22
+    cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h), (0, 0, 0), -1)
+    cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h), (0, 255, 255), 1)
+    cv2.putText(frame, "PERMISSION MATRIX", (panel_x + 12, panel_y + 22),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.52, (0, 255, 255), 1)
+    cv2.putText(frame, "ACTIVE PROFILE        SOURCE PROFILE", (panel_x + 12, panel_y + 43),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.34, (180, 180, 180), 1)
+    for index, row in enumerate(rows):
+        label = row["name"].replace("_", " ").upper()[:17]
+        state = row["state"]
+        color = (0, 255, 0) if state == "MATCH" else (0, 255, 255)
+        marker = "ON" if row["current"] else "OFF"
+        source_marker = "ON" if row["source"] else "OFF"
+        y = panel_y + 66 + index * 22
+        cv2.putText(frame, f"{label:<17} {marker:>3} -> {source_marker:<3} {state}",
+                    (panel_x + 12, y), cv2.FONT_HERSHEY_SIMPLEX, 0.37, color, 1)
 
 
 def draw_provisioning_overlay(frame, auth):
@@ -226,7 +264,7 @@ def draw_hud(frame, turret, targets, primary, aim_mode_idx, manager):
     sy = panel_y + 25
     line_h = 20
     
-    cv2.putText(frame, "TURRET CONTROL SYS", (sx, sy), cv2.FONT_HERSHEY_SCRIPT_SIMPLEX, 0.6, (0, 255, 0), 1)
+    cv2.putText(frame, "FACE TRACK CONTROL", (sx, sy), cv2.FONT_HERSHEY_SCRIPT_SIMPLEX, 0.6, (0, 255, 0), 1)
     sy += 10
     cv2.line(frame, (sx, sy), (sx+200, sy), (50, 50, 50), 1)
     sy += 20
@@ -418,7 +456,7 @@ def draw_registration_ui(frame, progress, instruction="ALIGN FACE", status="WAIT
     # Text
     if progress < 1.0:
         text = f"REGISTER FACE... {int(progress*100)}%"
-        sub = f"ACTION: {instruction} | {status}"
+        sub = f"ACTION: {instruction} | {status} | QUALITY {getattr(auth, 'face_quality', 0.0):.0%}"
     else:
         text = "POSE SEQUENCE COMPLETE"
         sub = "Finalizing local primary_user profile."

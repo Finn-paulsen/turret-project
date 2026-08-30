@@ -27,7 +27,8 @@
       "equipment_access": false,
       "restricted_area_access": false,
       "database_read": true,
-      "database_write": false
+      "database_write": false,
+      "remote_system_access": false
     }
   },
   "upgrade_pipeline": {

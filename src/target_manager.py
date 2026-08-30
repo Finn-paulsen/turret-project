@@ -14,7 +14,7 @@ class TargetManager:
     track) rather than the PID (which is async-resolved and changes from
     "Trk-N" -> "ID-NN" mid-track). PIDs are still surfaced for display.
     """
-    def __init__(self, frame_width, frame_height):
+    def __init__(self, frame_width, frame_height, match_tolerance=0.6, trusted_tolerance=0.5):
         self.W = frame_width
         self.H = frame_height
         self.cx = frame_width // 2
@@ -24,7 +24,10 @@ class TargetManager:
         self.last_primary_yolo_id = None
         self.target_lost = False  # True for one frame when lock drops
 
-        self.id_manager = IdentityManager()
+        self.id_manager = IdentityManager(
+            match_tolerance=match_tolerance,
+            trusted_tolerance=trusted_tolerance,
+        )
 
         # Manual Override — anchored on YOLO track ID (transient but stable
         # within a track), not on PID (which is async-resolved).

@@ -6,6 +6,8 @@ from pathlib import Path
 
 import cv2
 
+from .local_database import FacilityDatabase
+
 
 class AuthenticationManager:
     """Local simulation state for the single fictional primary user."""
@@ -13,13 +15,15 @@ class AuthenticationManager:
     def __init__(self, profile_path="data/primary_user.json", log_path="data/access_logs.json",
                  card_path="data/primary_user_id_card.json", session_label="default-session",
                  source_profile_path="data/employee_profile_template.json",
-                 facility_db_path="data/facility_database.json"):
+                 facility_db_path="data/facility_database.json", auth_mode="FACE"):
         self.profile_path = Path(profile_path)
         self.log_path = Path(log_path)
         self.card_path = Path(card_path)
         self.session_label = session_label
         self.source_profile_path = Path(source_profile_path)
         self.facility_db_path = Path(facility_db_path)
+        self.database = FacilityDatabase(self.facility_db_path)
+        self.auth_mode = "PIN" if str(auth_mode).upper() == "PIN" else "FACE"
         self.profile = self._load_json(self.profile_path)
         self._ensure_log_store()
 
@@ -32,6 +36,9 @@ class AuthenticationManager:
         self.liveness_status = "AWAITING FACE"
         self.facial_status = "OBSERVING"
         self.facial_metrics = "SMILE 0% / BROW 0%"
+        self.expression_state = "NEUTRAL"
+        self.expression_scores = {"smile": 0.0, "brow": 0.0, "jaw": 0.0, "eyes": 0.0}
+        self.face_quality = 0.0
         self.hand_status = "NO HAND"
         self.hand_raised = False
         self.registration_steps = (
@@ -44,11 +51,13 @@ class AuthenticationManager:
         self.registration_step = 0
         self.registration_status = "READY"
         self.registration_complete = False
+        self.registration_sample_count = 0
+        self.registration_quality = 0.0
         self.registration_enrolled = self._profile_has_enrollment()
         self._head_pose = None
         self._last_registration_sample = 0.0
         self._pose_hold_started = None
-        self.access_status = "LOCAL SIMULATION READY"
+        self.access_status = "SYSTEM READY"
         self._last_nose = None
         self._last_tilt = None
         self._blink_seen = False
@@ -72,8 +81,12 @@ class AuthenticationManager:
         self.provisioning_active = False
         self.provisioning_step = 0
         self.provisioning_started_at = 0.0
-        self.provisioning_status = "AWAITING LOCAL ENROLLMENT"
+        self.provisioning_status = "AWAITING FACE REGISTRATION"
         self.source_profile = None
+        self.permission_diff = []
+        self.show_permission_diff = False
+        self.database_status = "FACILITY LINK READY"
+        self.last_import_record = None
 
     @staticmethod
     def _load_json(path):
@@ -103,6 +116,7 @@ class AuthenticationManager:
         self.face_box = None
         if len(faces) != 1:
             self.liveness_passed = False
+            self.face_quality = 0.0
             self.liveness_status = "SINGLE FACE REQUIRED" if faces else "AWAITING FACE"
             if self.pin_result is True:
                 self._evaluate_access()
@@ -111,6 +125,13 @@ class AuthenticationManager:
         landmarks = faces[0]
         self.face_box = self._landmark_box(landmarks, frame_width, frame_height)
         self._head_pose = self._estimate_head_pose(landmarks)
+        face_width = max(1, self.face_box[2] - self.face_box[0])
+        face_height = max(1, self.face_box[3] - self.face_box[1])
+        size_score = min(1.0, min(face_width / 180.0, face_height / 220.0))
+        center_dx = abs((self.face_box[0] + self.face_box[2]) / 2 - frame_width / 2) / max(1, frame_width / 2)
+        center_dy = abs((self.face_box[1] + self.face_box[3]) / 2 - frame_height / 2) / max(1, frame_height / 2)
+        center_score = max(0.0, 1.0 - (center_dx + center_dy) / 0.9)
+        self.face_quality = round(max(0.0, min(1.0, 0.65 * size_score + 0.35 * center_score)), 2)
         nose = landmarks[1]
         left_outer, right_outer = landmarks[33], landmarks[263]
         tilt = math.degrees(math.atan2(
@@ -143,7 +164,11 @@ class AuthenticationManager:
             self.liveness_status = "CHECK HEAD MOVEMENT"
         else:
             self.liveness_status = "BLINK OR TURN HEAD"
-        if self.pin_result is True:
+        if self.auth_mode == "FACE" and self.registration_enrolled and self.liveness_passed:
+            self.pin_result = True
+            if not self.provisioning_active and self.id_card is None:
+                self.start_provisioning()
+        elif self.pin_result is True:
             self._evaluate_access()
 
     def update_blendshapes(self, face_blendshapes):
@@ -151,6 +176,8 @@ class AuthenticationManager:
         if not self.face_detected or not face_blendshapes:
             self.facial_status = "OBSERVING"
             self.facial_metrics = "SMILE 0% / BROW 0%"
+            self.expression_state = "NEUTRAL"
+            self.expression_scores = {"smile": 0.0, "brow": 0.0, "jaw": 0.0, "eyes": 0.0}
             return
 
         scores = {
@@ -158,6 +185,19 @@ class AuthenticationManager:
             for category in face_blendshapes[0]
         }
         actions = []
+        smile = max(scores.get("mouthSmileLeft", 0.0), scores.get("mouthSmileRight", 0.0))
+        brow = max(scores.get("browDownLeft", 0.0), scores.get("browDownRight", 0.0))
+        jaw = scores.get("jawOpen", 0.0)
+        eyes = max(scores.get("eyeWideLeft", 0.0), scores.get("eyeWideRight", 0.0))
+        self.expression_scores = {"smile": smile, "brow": brow, "jaw": jaw, "eyes": eyes}
+        if smile > 0.45:
+            self.expression_state = "POSITIVE"
+        elif jaw > 0.45 and eyes > 0.35:
+            self.expression_state = "SURPRISED"
+        elif brow > 0.45 or eyes > 0.45:
+            self.expression_state = "ALERT"
+        else:
+            self.expression_state = "NEUTRAL"
         if max(scores.get("eyeBlinkLeft", 0.0), scores.get("eyeBlinkRight", 0.0)) > 0.45:
             actions.append("BLINK")
         if scores.get("jawOpen", 0.0) > 0.35:
@@ -167,8 +207,6 @@ class AuthenticationManager:
         if max(scores.get("browDownLeft", 0.0), scores.get("browDownRight", 0.0)) > 0.45:
             actions.append("BROW CHANGE")
         self.facial_status = " / ".join(actions) if actions else "NEUTRAL MOTION"
-        smile = max(scores.get("mouthSmileLeft", 0.0), scores.get("mouthSmileRight", 0.0))
-        brow = max(scores.get("browDownLeft", 0.0), scores.get("browDownRight", 0.0))
         self.facial_metrics = f"SMILE {smile:.0%} / BROW {brow:.0%}"
 
     def update_pose_gesture(self, primary):
@@ -222,9 +260,15 @@ class AuthenticationManager:
         pitch = ((nose.y - eye_mid_y) / face_height) - 0.16
         return yaw, pitch
 
+    @property
+    def pin_required(self):
+        return self.auth_mode == "PIN"
+
     def start_registration(self):
         self.registration_step = 0
         self.registration_complete = False
+        self.registration_sample_count = 0
+        self.registration_quality = 0.0
         self.registration_status = "ALIGN FACE"
         self._last_registration_sample = 0.0
         self._pose_hold_started = None
@@ -234,12 +278,21 @@ class AuthenticationManager:
         self.registration_enrolled = True
         identity = self.profile.setdefault("identity", {})
         identity["capture_source"] = "LOCAL_CAMERA"
+        identity["face_vector"] = "LOCAL_REGISTERED_VECTOR"
         identity["liveness_status"] = "VERIFIED"
         identity["last_scan_timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        identity["registration_samples"] = self.registration_sample_count
+        identity["registration_quality"] = self.registration_quality
         self._save_profile()
-        self.access_status = "PROFILE READY - ENTER PIN"
         self.show_card = False
-        print("[SIM] primary_user enrollment complete. Press P for local PIN verification.")
+        if self.pin_required:
+            self.access_status = "PROFILE READY - ENTER PIN"
+            print("[AUTH] primary_user enrollment complete. PIN verification available.")
+        else:
+            self.pin_result = True
+            self.access_status = "PROFILE READY - FACE AUTH"
+            self.start_provisioning()
+            print("[AUTH] primary_user enrollment complete. Face-only provisioning started.")
 
     def registration_sample_due(self, frame_width, frame_height):
         """Advance one pose only after a current, centered live face meets it."""
@@ -262,6 +315,10 @@ class AuthenticationManager:
             self.registration_status = "MOVE CLOSER"
             self._pose_hold_started = None
             return False
+        if self.face_quality < 0.45:
+            self.registration_status = "IMPROVE FRAMING"
+            self._pose_hold_started = None
+            return False
         if (abs(face_center_x - frame_width / 2) > frame_width * 0.18
                 or abs(face_center_y - frame_height / 2) > frame_height * 0.20):
             self.registration_status = "CENTER FACE"
@@ -274,11 +331,14 @@ class AuthenticationManager:
         now = time.time()
         if self._pose_hold_started is None:
             self._pose_hold_started = now
-        if now - self._pose_hold_started < 1.2:
+        hold_duration = 0.85 if self.face_quality >= 0.75 else 1.10
+        if now - self._pose_hold_started < hold_duration:
             self.registration_status = f"HOLD {instruction}"
             return False
         self._last_registration_sample = now
         self._pose_hold_started = None
+        self.registration_sample_count += 1
+        self.registration_quality = round(max(self.registration_quality, self.face_quality), 2)
         self.registration_step += 1
         self.registration_status = "POSE CAPTURED"
         if self.registration_step == len(self.registration_steps):
@@ -325,6 +385,10 @@ class AuthenticationManager:
         self.pin_result = None
 
     def verify_pin(self):
+        if not self.pin_required:
+            self.pin_result = True
+            self.start_provisioning()
+            return
         supplied_hash = hashlib.sha256(self.pin_buffer.encode("utf-8")).hexdigest()
         self.pin_result = supplied_hash == self.profile["pin_sha256"]
         self.pin_buffer = ""
@@ -341,14 +405,16 @@ class AuthenticationManager:
         self.start_provisioning()
 
     def start_provisioning(self):
-        """Start the visible, local-only ID-card creation simulation."""
+        """Start the visible in-game ID-card and facility-profile workflow."""
         self.provisioning_active = True
         self.provisioning_step = 0
         self.provisioning_started_at = time.time()
         self.provisioning_status = self.provision_steps[0]
-        self.access_status = "LOCAL PROFILE PROVISIONING"
+        self.access_status = "PROFILE PROVISIONING"
+        self.database_status = "FACILITY LINK READY"
         self.show_card = False
-        print("[SIM] Starting local ID-card provisioning for primary_user.")
+        self.permission_diff = []
+        print("[AUTH] Starting ID-card provisioning for primary_user.")
 
     def update_provisioning(self):
         """Advance the fictional workflow in paced, visible stages."""
@@ -362,12 +428,18 @@ class AuthenticationManager:
             self.provisioning_active = False
             self.provisioning_status = self.provision_steps[-1]
             self.access_status = "ACCESS PROFILE UPDATED"
+            self.database_status = "DATABASE SYNCED"
             self.show_card = True
             self._append_log(True)
             return
         self.provisioning_status = self.provision_steps[self.provisioning_step]
         if self.provisioning_step == 3:
             self.source_profile = self._load_json(self.source_profile_path)
+            self.permission_diff = self.database.compare_permissions(
+                self.profile.get("access_profile", {}), self.source_profile
+            )
+        elif self.provisioning_step == 4:
+            self._sync_permissions()
         elif self.provisioning_step == 5:
             self._generate_id_card()
         elif self.provisioning_step == 6:
@@ -379,6 +451,9 @@ class AuthenticationManager:
 
     def _evaluate_access(self):
         if self.provisioning_active:
+            return
+        if self.database_status == "DATABASE SYNCED":
+            self.access_status = "ACCESS PROFILE UPDATED"
             return
         card_template_present = bool(self.profile.get("id_card"))
         granted = (self.registration_enrolled and self.face_detected
@@ -395,40 +470,87 @@ class AuthenticationManager:
         self.card_path.parent.mkdir(parents=True, exist_ok=True)
         portrait_path = self.card_path.parent / "primary_user_portrait.jpg"
         if not cv2.imwrite(str(portrait_path), self._latest_portrait):
-            print("[AUTH] Could not store the local ID-card portrait.")
+            print("[AUTH] Could not store the face portrait.")
             return
+        access = self.profile.get("access_profile", {})
+        source = self.source_profile or {}
         self.id_card = {
             **self.profile["id_card"],
-            **(self.source_profile or {}),
+            **source,
             "user_id": self.profile["user_id"],
+            "employee_id": self.profile["user_id"],
             "display_name": self.profile["display_name"],
+            "clearance": access.get("clearance_level", source.get("clearance_level", "LEVEL 1")),
+            "access_zones": list(access.get("access_zones", source.get("access_zones", []))),
+            "permissions": dict(access.get("permissions", source.get("permissions", {}))),
             "issued_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "photo_file": str(portrait_path).replace("\\", "/"),
-            "source": "local fictional employee template with locally captured portrait",
-            "profile_marker": "SIMULATED ACCESS PROFILE",
+            "source": "REGISTERED FACE + LINKED FACILITY PROFILE",
+            "profile_marker": "ACTIVE ACCESS PROFILE",
         }
         self.card_path.write_text(json.dumps(self.id_card, indent=2) + "\n", encoding="utf-8")
+        self.profile["id_card"] = dict(self.id_card)
         self.card_portrait = self._latest_portrait.copy()
         self.show_card = True
-        print(f"[AUTH] Generated local fictional ID card: {self.card_path}")
+        self.profile.setdefault("upgrade_pipeline", {})["card_generation"] = "COMPLETE"
+        self._save_profile()
+        print(f"[AUTH] Generated ID card: {self.card_path}")
+
+    def _sync_permissions(self):
+        """Align the local profile with the selected employee template."""
+        if not self.source_profile:
+            self.source_profile = self._load_json(self.source_profile_path)
+        source = self.source_profile
+        access = self.profile.setdefault("access_profile", {})
+        access["clearance_level"] = source.get("clearance_level", access.get("clearance_level", "LEVEL 1"))
+        access["access_zones"] = list(source.get("access_zones", access.get("access_zones", [])))
+        access["permissions"] = dict(source.get("permissions", access.get("permissions", {})))
+        pipeline = self.profile.setdefault("upgrade_pipeline", {})
+        pipeline["source_profile_loaded"] = True
+        pipeline["permission_transfer"] = "COMPLETE"
+        # Keep the pre-transfer matrix visible; it documents what changed.
+        self._save_profile()
+        print("[AUTH] Permission profile aligned with source employee profile.")
+
+    def compare_permissions(self):
+        """Refresh the display state without mutating the active profile."""
+        if self.source_profile is None and self.source_profile_path.exists():
+            self.source_profile = self._load_json(self.source_profile_path)
+        self.permission_diff = self.database.compare_permissions(
+            self.profile.get("access_profile", {}), self.source_profile or {}
+        )
+        return self.permission_diff
 
     def _import_to_facility_database(self):
-        """Write only to the bundled JSON store; no network or facility exists."""
+        """Import the owned card into the configured local facility store."""
         if self.id_card is None:
+            self.database_status = "CARD REQUIRED"
             return
         try:
-            self.facility_db_path.parent.mkdir(parents=True, exist_ok=True)
-            records = self._load_json(self.facility_db_path) if self.facility_db_path.exists() else []
-            records = [record for record in records if record.get("user_id") != "primary_user"]
-            records.append({
-                "user_id": "primary_user",
-                "profile_marker": "SIMULATED ACCESS PROFILE",
-                "imported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "card": self.id_card,
-            })
-            self.facility_db_path.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
-        except (OSError, json.JSONDecodeError) as error:
-            print(f"[SIM] Could not update local facility database: {error}")
+            self.last_import_record = self.database.import_card(
+                self.id_card,
+                self.profile.get("access_profile", {}),
+                self.source_profile or {},
+                self.profile["user_id"],
+            )
+            self.database_status = "DATABASE IMPORTED"
+            self.profile.setdefault("upgrade_pipeline", {})["database_import"] = "COMPLETE"
+            self._save_profile()
+            print(f"[AUTH] ID card imported into {self.facility_db_path}.")
+        except (OSError, TypeError, ValueError) as error:
+            self.database_status = "DATABASE ERROR"
+            print(f"[AUTH] Could not update facility database: {error}")
+
+    def reimport_card(self):
+        """Re-import the current card, useful after changing the host data path."""
+        if self.id_card is None and self.card_path.exists():
+            self.id_card = self._load_json(self.card_path)
+        if self.id_card is None:
+            self.database_status = "CARD REQUIRED"
+            return False
+        self._import_to_facility_database()
+        self.access_status = "ACCESS PROFILE UPDATED" if self.last_import_record else "DATABASE ERROR"
+        return self.last_import_record is not None
 
     def _append_log(self, granted):
         try:
