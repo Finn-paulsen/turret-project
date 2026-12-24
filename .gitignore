@@ -28,3 +28,9 @@ yolo11n-pose.pt
 
 # MediaPipe / Ultralytics cache (if any)
 .ultralytics/
+
+# Personal runtime data: profile, PIN hash, ID card, portrait, logs.
+# Only the neutral templates belong in the repository.
+data/*
+!data/*.example.json
+!data/employee_profile_template.json

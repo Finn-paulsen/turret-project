@@ -24,7 +24,7 @@
 
 ## ✨ Features
 
-- **Local authentication flow** — The single `primary_user` is backed by `data/primary_user.json`, with optional PIN mode and an automatic face-only mode for a smoother game flow.
+- **Local authentication flow** — The single `primary_user` is backed by a local `data/primary_user.json`, with optional PIN mode and an automatic face-only mode for a smoother game flow.
 - **Live camera + real landmarks** — MediaPipe Face Landmarker processes the camera feed and supplies the mesh plus liveness signals (motion, blink, head tilt, landmark change).
 - **Improved face registration** — Forward, left, right, up and down samples are quality-scored, held steady and stored as a trusted gallery so re-registration improves matching rather than replacing it.
 - **Expression telemetry** — Smile, brow, jaw and eye-widening blendshapes are combined into readable in-game states such as `NEUTRAL`, `POSITIVE`, `ALERT` and `SURPRISED`.
@@ -161,6 +161,8 @@ Registration collects multiple local face-encoding samples for the `primary_user
 5. After the success confirmation, the local gallery is refreshed so the current track can be re-evaluated as `primary_user`. Press `Esc` to cancel an active scan.
 
 **Re-registration appends to the gallery** (capped at 10 samples). Subsequent holds of `r` improve match reliability rather than overwriting prior data.
+
+**Privacy:** profile, PIN hash, ID card, portrait and access log stay on your machine. Git ignores everything in `data/` except the neutral templates; `primary_user.json` and `facility_database.json` are created from their `*.example.json` files on first start. In `PIN` mode the first PIN you enter (4–8 digits) becomes your local PIN.
 
 **Persistence:** the profile, card and facility record are written to the configured JSON paths. The transient recognition gallery remains in memory and is rebuilt when the module restarts.
 

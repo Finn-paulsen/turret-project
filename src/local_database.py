@@ -11,11 +11,21 @@ from pathlib import Path
 import time
 
 
+def ensure_from_example(path):
+    """Create a local data file from its tracked `*.example.json` template."""
+    path = Path(path)
+    example = path.with_name(f"{path.stem}.example{path.suffix}")
+    if not path.exists() and example.exists():
+        path.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+        print(f"[SYSTEM] Created {path} from {example.name}")
+
+
 class FacilityDatabase:
     """Read/write a local facility record store used by the simulation."""
 
     def __init__(self, path="data/facility_database.json"):
         self.path = Path(path)
+        ensure_from_example(self.path)
 
     def _load(self):
         if not self.path.exists():
