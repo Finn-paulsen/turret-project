@@ -1,13 +1,13 @@
 {
   "user_id": "primary_user",
   "display_name": "PRIMARY USER",
-  "pin_sha256": "ff641dab77828ef509ed6cafa6e79dc6c7fb4dca8a217750272e96d7203d2491",
+  "pin_sha256": null,
   "identity": {
     "full_name": "PRIMARY USER",
-    "capture_source": "LOCAL_CAMERA",
-    "face_vector": "PRIMARY_USER_VECTOR",
-    "liveness_status": "VERIFIED",
-    "last_scan_timestamp": "2026-08-29T23:17:40"
+    "capture_source": "NONE",
+    "face_vector": "NONE",
+    "liveness_status": "PENDING",
+    "last_scan_timestamp": null
   },
   "id_card": {
     "card_id": "SIM-PRIMARY-001",
@@ -15,7 +15,7 @@
     "clearance": "SIMULATED ACCESS",
     "status": "PENDING_UPGRADE",
     "linked_employee_profile": "SIM-EMP-2048",
-    "creation_timestamp": "2026-08-29T22:32:45"
+    "creation_timestamp": null
   },
   "access_profile": {
     "clearance_level": "SIMULATED LEVEL 1",
@@ -39,22 +39,5 @@
     "final_authorization": "PENDING"
   },
   "privacy_notice": "Camera frames are processed locally for this fictional simulation only.",
-  "audit_log": [
-    {
-      "event": "PRIMARY_USER_REGISTERED",
-      "timestamp": "2026-08-29T22:32:24"
-    },
-    {
-      "event": "FACE_CAPTURE",
-      "timestamp": "2026-08-29T22:32:27"
-    },
-    {
-      "event": "LIVENESS_VERIFIED",
-      "timestamp": "2026-08-29T22:32:29"
-    },
-    {
-      "event": "PIN_AUTHENTICATED",
-      "timestamp": "2026-08-29T22:32:33"
-    }
-  ]
+  "audit_log": []
 }

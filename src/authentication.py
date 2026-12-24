@@ -6,7 +6,9 @@ from pathlib import Path
 
 import cv2
 
-from .local_database import FacilityDatabase
+from .local_database import FacilityDatabase, ensure_from_example
+
+MIN_PIN_LENGTH = 4
 
 
 class AuthenticationManager:
@@ -24,6 +26,7 @@ class AuthenticationManager:
         self.facility_db_path = Path(facility_db_path)
         self.database = FacilityDatabase(self.facility_db_path)
         self.auth_mode = "PIN" if str(auth_mode).upper() == "PIN" else "FACE"
+        ensure_from_example(self.profile_path)
         self.profile = self._load_json(self.profile_path)
         self._ensure_log_store()
 
@@ -389,6 +392,8 @@ class AuthenticationManager:
             self.pin_result = True
             self.start_provisioning()
             return
+        if not self.profile.get("pin_sha256") and not self._set_initial_pin():
+            return
         supplied_hash = hashlib.sha256(self.pin_buffer.encode("utf-8")).hexdigest()
         self.pin_result = supplied_hash == self.profile["pin_sha256"]
         self.pin_buffer = ""
@@ -403,6 +408,18 @@ class AuthenticationManager:
             self.access_status = "FACE / LIVENESS REQUIRED"
             return
         self.start_provisioning()
+
+    def _set_initial_pin(self):
+        """The first PIN entered on a fresh profile becomes the local PIN."""
+        if len(self.pin_buffer) < MIN_PIN_LENGTH:
+            self.pin_buffer = ""
+            self.pin_result = False
+            self.access_status = f"PIN NEEDS {MIN_PIN_LENGTH}+ DIGITS"
+            return False
+        self.profile["pin_sha256"] = hashlib.sha256(self.pin_buffer.encode("utf-8")).hexdigest()
+        self._save_profile()
+        print("[AUTH] Local PIN set.")
+        return True
 
     def start_provisioning(self):
         """Start the visible in-game ID-card and facility-profile workflow."""
