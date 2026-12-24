@@ -16,9 +16,9 @@ curl -L -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/
 python main.py
 ```
 
-There is no test suite, no linter config, and no build step — `python main.py` is the only entry point. It opens the default webcam at 1920x1080 and an OpenCV display window; it cannot run headless.
+Tests for the access rules: `pytest` (no camera or models needed). There is no build step; `python main.py` is the only entry point. It opens the default webcam at 1920x1080 and an OpenCV display window; it cannot run headless.
 
-Runtime keys: `1/2/3` (Head/Upper-Body/Legs aim), `m` (manual ↔ auto), `TAB` (cycle target in manual), `r` (hold ~2s to register face as `COMMANDER`), `q` (quit).
+Runtime keys: `1/2/3` (Head/Upper-Body/Legs aim), `m` (manual ↔ auto), `TAB` (cycle target in manual), `r` (press once to register the face of the active profile), `q` (quit).
 
 ## Architecture
 
@@ -36,7 +36,7 @@ Single-process pipeline driven by `main.py`'s while loop. Every frame:
    - `check_interval = 1.0s` between re-checks per `yolo_id`
    - `confirm_threshold = 3` consecutive matches → the `yolo_id` joins `confirmed_ids` and never re-checks again
    - `max_inflight = 4` cap; new submissions over cap return cached fallback rather than queuing
-   `register_trusted_identity` averages multi-sample encodings into a centroid; `_match_encoding` checks trusted identities first, then the general gallery (capped at 5 encodings/PID for online learning). `encode_async(bgr_crop)` is exposed for the registration flow to share the same executor.
+   Registered faces live in `src/face_gallery.py` (`data/face_gallery.json`); `FaceVerifier` decides access and `AuthenticationManager._access_state` lists the requirements in order. `_match_encoding` checks trusted identities first, then the general gallery (capped at 5 encodings/PID for online learning). `encode_async(bgr_crop)` is exposed for the registration flow to share the same executor.
 6. **PID** — `TurretController.update` (`src/turret_controller.py`) takes pixel error and returns clipped pan/tilt angles. Two non-obvious things:
    - Integral term is clamped per-update to `±INTEGRAL_CLAMP = 500` (anti-windup). Don't remove this — without it a long off-center lock causes seconds of overshoot.
    - The tilt sign convention is intentional: `tilt = tilt - delta_tilt` because positive pixel-Y (target below center) must produce a negative tilt angle (look down). Block comment in `get_current_aim_point` documents the math — do not "fix" the inverted sign.

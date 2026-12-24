@@ -1,4 +1,3 @@
-import numpy as np
 import cv2
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -36,35 +35,37 @@ class IdentityManager:
         print("[SYSTEM] Deep Metric Learning Model: ResNet-34 (dlib) "
               f"{'Active' if face_recognition else 'Unavailable'}")
 
-    def encode_async(self, bgr_crop):
+    def encode_async(self, bgr_crop, face_location=None):
         """Encode a clean face crop without blocking the display loop."""
-        return self.executor.submit(self._encode_crop_bg, bgr_crop)
+        return self.executor.submit(self._encode_crop_bg, bgr_crop, face_location)
 
-    def _encode_crop_bg(self, bgr_crop):
+    def _encode_crop_bg(self, bgr_crop, face_location=None):
         if face_recognition is None:
             return None
         try:
             _, width = bgr_crop.shape[:2]
+            scale = 1.0
             if width > 200:
                 scale = 200 / width
                 bgr_crop = cv2.resize(bgr_crop, (0, 0), fx=scale, fy=scale)
             rgb = cv2.cvtColor(bgr_crop, cv2.COLOR_BGR2RGB)
             encodings = face_recognition.face_encodings(rgb)
+            if not encodings and face_location is not None:
+                # dlib's own detector misses turned heads; use the landmark box.
+                location = tuple(int(value * scale) for value in face_location)
+                encodings = face_recognition.face_encodings(rgb, [location])
             return encodings[0] if encodings else None
         except Exception as error:
             print(f"[ERROR] encode_async: {error}")
             return None
 
-    def register_trusted_identity(self, name, encodings):
-        """Append up to ten local gallery samples for a trusted identity."""
-        existing = self.trusted_identities.get(name, [])
-        existing.extend(encodings)
-        self.trusted_identities[name] = existing[-10:]
+    def load_trusted_identities(self, samples):
+        """Replace the trusted identities with the stored local gallery."""
+        self.trusted_identities = {name: list(items) for name, items in samples.items()}
         self.confirmed_ids.clear()
         self.confirm_counts.clear()
         self.last_check_time.clear()
-        print(f"[IDENTITY] Registered Trusted Identity: {name} "
-              f"({len(self.trusted_identities[name])} total samples)")
+        print(f"[IDENTITY] Trusted profiles loaded: {len(self.trusted_identities)}")
 
     def get_pid(self, frame, box, yolo_id):
         """Return a cached PID or schedule non-blocking recognition work."""

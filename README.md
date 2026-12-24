@@ -24,13 +24,14 @@
 
 ## ✨ Features
 
-- **Local authentication flow** — The single `primary_user` is backed by a local `data/primary_user.json`, with optional PIN mode and an automatic face-only mode for a smoother game flow.
-- **Live camera + real landmarks** — MediaPipe Face Landmarker processes the camera feed and supplies the mesh plus liveness signals (motion, blink, head tilt, landmark change).
+- **Real face check** — Access needs a match with the locally stored face samples plus a liveness check (a blink and head movement). Anyone else is shown as `UNKNOWN` and denied. `PIN` mode asks for the PIN on top.
+- **Local profiles** — `--profile NAME` switches to or creates a profile with its own face, PIN and ID card.
+- **Live camera + real landmarks** — MediaPipe Face Landmarker processes the camera feed and supplies the mesh plus the liveness signals (blink, motion, head tilt).
 - **Improved face registration** — Forward, left, right, up and down samples are quality-scored, held steady and stored as a trusted gallery so re-registration improves matching rather than replacing it.
 - **Expression telemetry** — Smile, brow, jaw and eye-widening blendshapes are combined into readable in-game states such as `NEUTRAL`, `POSITIVE`, `ALERT` and `SURPRISED`.
 - **Digital ID card + permission link** — After registration, the module can build a card from the live portrait, compare the active profile against the employee template, transfer the selected permissions and import the resulting record into the local facility database.
 - **Replaceable database adapter** — `src/local_database.py` isolates file-backed storage behind `FacilityDatabase`, so the game can later provide its own repository without touching the HUD.
-- **Privacy by design** — Camera frames and biometric encodings stay inside the running game module; the bundled database adapter performs local file I/O only.
+- **Privacy by design** — Camera frames are processed locally. Face samples (128 numbers each) are stored in `data/face_gallery.json`, which Git ignores.
 
 - **🎯 Keypoint-Driven Targeting** — Aims at specific body parts (forehead, chest, knees) using YOLOv11 pose keypoints, not just bbox centers. Each mode has a fallback chain that degrades gracefully when keypoints are occluded.
 - **🤖 MediaPipe Face Mesh** — 478-landmark Iron Man-style HUD overlay. Runs only when a target is locked to keep the idle frame budget low.
@@ -107,7 +108,7 @@ python main.py --auth-mode FACE --database data/facility_database.json \
 
 Available startup parameters include `--camera`, `--width`, `--height`, `--yolo-size`,
 `--auth-mode FACE|PIN`, `--database`, `--match-tolerance`, `--trusted-tolerance`,
-`--session`, `--debug` and `--no-prompt`. In interactive mode the terminal asks for
+`--session`, `--profile`, `--reset-face`, `--debug` and `--no-prompt`. In interactive mode the terminal asks for
 the same values and shows the current defaults.
 
 Before the camera starts, the terminal asks for camera index, capture resolution,
@@ -120,7 +121,7 @@ A window titled **"Facility Face Recognition"** opens. **Click the window** to g
 
 The app boots in **AUTO mode** with **aim mode 2 (UPPER_BODY)**.
 
-There is no test suite, no lint config, and no headless mode. The display window must be visible for the loop to run.
+The access rules are covered by tests that need no camera or models: `pip install pytest`, then `pytest`. The display window must be visible for the main loop to run.
 
 ---
 
@@ -147,7 +148,7 @@ After successful face registration, `FACE` mode starts the visible profile workf
 
 ## 🆔 Registering the Local User
 
-Registration collects multiple local face-encoding samples for the `primary_user` trusted gallery. It is used only by this game module and is capped in memory by the identity manager.
+Registration collects several face samples for the active profile and stores them locally. Once a profile has a face, only that person can add samples. To replace it, start with `--reset-face`. Only register people who agree to it.
 
 **Procedure:**
 
@@ -156,15 +157,15 @@ Registration collects multiple local face-encoding samples for the `primary_user
 3. Hold each requested pose until it is captured: face forward, left, right, up, then down. Each pose requires roughly 1.2 seconds of stable landmark tracking, so the complete sequence takes noticeably longer than a simple timer.
 4. Watch for one of:
    - **`FINALIZING…`** (cyan): scanning is done, the encoder is still processing the last few samples. Wait 1–2 seconds.
-    - **`REGISTERED`** (green): success. Console prints `[IDENTITY] Registered primary_user with N pose samples.`
+    - **`REGISTERED`** (green): success. Console prints `[SYSTEM] Registered primary_user with N local face samples.`
     - **`MOVE CLOSER`** or **`CENTER FACE`**: improve the scan framing before continuing.
 5. After the success confirmation, the local gallery is refreshed so the current track can be re-evaluated as `primary_user`. Press `Esc` to cancel an active scan.
 
-**Re-registration appends to the gallery** (capped at 10 samples). Subsequent holds of `r` improve match reliability rather than overwriting prior data.
+**Re-registration appends to the gallery** (capped at 10 samples) and improves matching. It is refused for any other face.
 
 **Privacy:** profile, PIN hash, ID card, portrait and access log stay on your machine. Git ignores everything in `data/` except the neutral templates; `primary_user.json` and `facility_database.json` are created from their `*.example.json` files on first start. In `PIN` mode the first PIN you enter (4–8 digits) becomes your local PIN.
 
-**Persistence:** the profile, card and facility record are written to the configured JSON paths. The transient recognition gallery remains in memory and is rebuilt when the module restarts.
+**Persistence:** profile, card, face samples and facility record are written to `data/`. Session IDs of unregistered people (`ID-NN`) stay in memory only.
 
 ---
 
@@ -253,6 +254,7 @@ The directory is created at startup; `N` is a monotonic counter. Profile metadat
 └── src/
     ├── config.py            # SAFE_ZONES, TURRET_LIMITS, AIM_MODES, PIXELS_PER_DEGREE.
     ├── target_manager.py    # Per-frame target list, primary selection, aim-point math.
+    ├── face_gallery.py      # Stored face samples and the match decision.
     ├── identity_manager.py  # Async face recognition. Yolo-id → PID mapping. Trusted gallery.
     ├── local_database.py    # Replaceable file-backed facility database adapter.
     ├── turret_controller.py # Existing PID controller for visual track response.
@@ -263,6 +265,8 @@ The directory is created at startup; `N` is a monotonic counter. Profile metadat
 ---
 
 ## 🔧 Troubleshooting
+
+> **Not a security product.** The blink check stops a printed photo, not a video replay. Do not protect anything real with it.
 
 If installation fails or the app crashes on startup, see [ERROR.md](ERROR.md) — it covers `dlib` compilation, missing model files, and MediaPipe issues on macOS ARM64.
 
