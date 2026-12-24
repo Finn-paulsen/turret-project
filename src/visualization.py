@@ -13,7 +13,7 @@ def draw_authentication_overlay(frame, auth, pin_mode):
     lines = [
         ("AUTHENTICATION CORE", (0, 255, 0)),
         ("CAMERA     : ACTIVE", (0, 255, 255)),
-        (f"FACE MATCH : {'PRIMARY USER' if auth.face_detected else 'PROCESSING'}", (0, 255, 0)),
+        (f"FACE MATCH : {auth.face_match_label}", (0, 255, 0) if auth.identity_verified else (0, 255, 255)),
         (f"LIVENESS   : {auth.liveness_status}", (0, 255, 0) if auth.liveness_passed else (0, 255, 255)),
         (f"FACIAL     : {auth.facial_status}", (0, 255, 255)),
         (f"EXPRESSION : {auth.expression_state}", (0, 255, 255)),
@@ -26,14 +26,14 @@ def draw_authentication_overlay(frame, auth, pin_mode):
          (0, 255, 0) if auth.pin_result else (200, 200, 200)),
         (f"ID CARD    : {'GENERATED' if auth.id_card else 'PENDING'}", (0, 255, 0) if auth.id_card else (200, 200, 200)),
         (f"FACILITY   : {auth.database_status}", (0, 255, 0) if 'SYNCED' in auth.database_status else (200, 200, 200)),
-        (f"ACCESS     : {auth.access_status}", (0, 255, 0) if auth.access_status == 'ACCESS PROFILE UPDATED' else (0, 255, 255)),
+        (f"ACCESS     : {auth.access_status}", (0, 255, 0) if auth.access_granted else (0, 255, 255)),
     ]
     text_y = panel_y + 20
     for text, color in lines:
         cv2.putText(frame, text, (panel_x + 10, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.42, color, 1)
         text_y += 19
 
-    if auth.show_card:
+    if auth.show_card and auth.access_granted:
         card = auth.id_card or auth.profile["id_card"]
         card_x, card_y, card_w, card_h = 10, height - 155, 360, 145
         cv2.rectangle(frame, (card_x, card_y), (card_x + card_w, card_y + card_h), (0, 0, 0), -1)
@@ -108,9 +108,14 @@ def draw_face_scan_overlay(frame, auth):
     if auth.face_box is None:
         return
     x1, y1, x2, y2 = auth.face_box
-    color = (0, 255, 0) if auth.liveness_passed else (0, 255, 255)
+    if auth.identity_verified and auth.liveness_passed:
+        color, state = (0, 255, 0), "VERIFIED"
+    elif auth.verifier.state == "UNKNOWN":
+        color, state = (0, 0, 255), "NO ACCESS"
+    else:
+        color, state = (0, 255, 255), "SCAN"
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-    label = "PRIMARY_USER / VERIFIED" if auth.liveness_passed else "PRIMARY_USER / LIVENESS SCAN"
+    label = f"{auth.face_match_label} / {state}"
     cv2.putText(frame, label, (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.48, color, 1)
 
 
@@ -419,7 +424,8 @@ def draw_mediapipe_mesh(frame, face_landmarks_list):
             cv2.circle(frame, (int(l_iris.x * W), int(l_iris.y * H)), 3, (0, 0, 255), -1)
             cv2.circle(frame, (int(r_iris.x * W), int(r_iris.y * H)), 3, (0, 0, 255), -1)
 
-def draw_registration_ui(frame, progress, instruction="ALIGN FACE", status="WAITING"):
+def draw_registration_ui(frame, progress, instruction="ALIGN FACE", status="WAITING",
+                         quality=0.0):
     """
     Overlay for Registration Mode.
     progress: 0.0 to 1.0
@@ -456,10 +462,10 @@ def draw_registration_ui(frame, progress, instruction="ALIGN FACE", status="WAIT
     # Text
     if progress < 1.0:
         text = f"REGISTER FACE... {int(progress*100)}%"
-        sub = f"ACTION: {instruction} | {status} | QUALITY {getattr(auth, 'face_quality', 0.0):.0%}"
+        sub = f"ACTION: {instruction} | {status} | QUALITY {quality:.0%}"
     else:
         text = "POSE SEQUENCE COMPLETE"
-        sub = "Finalizing local primary_user profile."
+        sub = status
         
     cv2.putText(frame, text, (bx, by - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2)
     cv2.putText(frame, sub, (bx, by + bar_h + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1)

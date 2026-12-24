@@ -1,7 +1,7 @@
 import argparse
 import os
+import re
 import cv2
-import numpy as np
 import time
 try:
     from ultralytics import YOLO
@@ -10,7 +10,7 @@ except ImportError:
 
 from src.turret_controller import TurretController
 from src.target_manager import TargetManager
-from src.authentication import AuthenticationManager
+from src.authentication import AuthenticationManager, profile_paths
 from src.visualization import (draw_authentication_overlay, draw_face_scan_overlay, draw_hud, draw_registration_ui,
                                draw_hand_mesh, draw_permission_comparison_overlay, draw_provisioning_overlay,
                                draw_skeleton, draw_mediapipe_mesh)
@@ -33,6 +33,14 @@ def _prompt_value(label, default, converter=str, interactive=True):
         return default
 
 
+def _profile_name(value):
+    """Profile names become file names, so keep them simple."""
+    reserved = {"access_logs", "face_gallery", "facility_database", "employee_profile_template"}
+    if not re.fullmatch(r"[a-z0-9_]{2,24}", value) or value in reserved:
+        raise argparse.ArgumentTypeError("use 2-24 characters: a-z, 0-9, _")
+    return value
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Facility face-recognition game module"
@@ -44,6 +52,10 @@ def parse_args():
     parser.add_argument("--session", dest="session_label", default=None)
     parser.add_argument("--auth-mode", type=str.upper, choices=("FACE", "PIN"), default=None)
     parser.add_argument("--database", dest="database_path", default=None)
+    parser.add_argument("--profile", type=_profile_name, default="primary_user",
+                        help="local profile to use; a new name creates a new profile")
+    parser.add_argument("--reset-face", action="store_true",
+                        help="delete the stored face samples of the profile and register again")
     parser.add_argument("--match-tolerance", type=float, default=None)
     parser.add_argument("--trusted-tolerance", type=float, default=None)
     parser.add_argument("--debug", action="store_true")
@@ -67,6 +79,8 @@ def prompt_startup_config(cli):
             "Authentication mode (FACE/PIN)", value(cli.auth_mode, "FACE"),
             lambda item: "PIN" if item.strip().upper() == "PIN" else "FACE", interactive,
         ),
+        "profile": cli.profile,
+        "reset_face": cli.reset_face,
         "database_path": _prompt_value(
             "Facility database path", value(cli.database_path, "data/facility_database.json"), str, interactive
         ),
@@ -123,7 +137,13 @@ def main():
         session_label=startup["session_label"],
         auth_mode=startup["auth_mode"],
         facility_db_path=startup["database_path"],
+        face_tolerance=manager.id_manager.trusted_tolerance,
+        **profile_paths(startup["profile"]),
     )
+    if startup["reset_face"]:
+        auth.reset_enrollment()
+    auth.verifier.encode = manager.id_manager.encode_async
+    manager.id_manager.load_trusted_identities(auth.gallery.samples)
     
     # Initialize MediaPipe Tasks API (New Face Landmarker)
     import mediapipe as mp
@@ -198,7 +218,6 @@ def main():
     # Multi-Sample State
     accumulated_encodings = []
     pending_encoding_futures = []
-    last_sample_time = 0
     registration_done = False  # latched True after a successful register
                                # within one R-hold; reset on release
     pin_mode = False
@@ -261,6 +280,7 @@ def main():
             auth.update_landmarks(detection_result.face_landmarks, W, H)
             auth.update_blendshapes(detection_result.face_blendshapes)
             auth.capture_portrait(frame)
+            auth.update_identity()
             auth.update_provisioning()
                 
             # --- TURRET PID UPDATE ---
@@ -330,11 +350,11 @@ def main():
     
             # --- REGISTRATION LOGIC (Robust & Multi-Sample) ---
             if key == ord('r') and not registration_active and reg_start_time is None:
-                registration_active = True
-                reg_start_time = time.time()
-                accumulated_encodings = []
-                pending_encoding_futures = []
-                auth.start_registration()
+                if auth.start_registration():
+                    registration_active = True
+                    reg_start_time = time.time()
+                    accumulated_encodings = []
+                    pending_encoding_futures = []
 
             # A single R press starts a persistent local scan. It remains
             # visible while pose samples encode and briefly after success.
@@ -344,7 +364,7 @@ def main():
             if is_registering and reg_start_time is not None:
                 progress = auth.registration_progress
                 draw_registration_ui(frame, progress, auth.registration_instruction,
-                                     auth.registration_status)
+                                     auth.registration_status, auth.face_quality)
 
                 # Drain finished encoding futures (non-blocking).
                 still_pending = []
@@ -361,9 +381,8 @@ def main():
                 # pose is visible; encoding still runs off the display thread.
                 if auth.registration_sample_due(W, H) and auth._latest_portrait is not None:
                     pending_encoding_futures.append(
-                        manager.id_manager.encode_async(auth._latest_portrait)
+                        manager.id_manager.encode_async(auth._latest_portrait, auth._face_location)
                     )
-                    last_sample_time = time.time()
 
                 if auth.registration_complete:
                     # Wait briefly for any in-flight encodings to land before
@@ -371,7 +390,7 @@ def main():
                     # and the executor is single-worker, so a 2s window can
                     # leave several futures still pending at progress==1.0.
                     if pending_encoding_futures:
-                        cv2.putText(frame, "FINALIZING…",
+                        cv2.putText(frame, "FINALIZING...",
                                     (W // 2 - 80, H // 2 + 50),
                                     cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2)
                     elif registration_done:
@@ -380,19 +399,18 @@ def main():
                         cv2.putText(frame, "REGISTERED",
                                     (W // 2 - 90, H // 2 + 50),
                                     cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+                    elif not registration_active:
+                        cv2.putText(frame, "NOT REGISTERED",
+                                    (W // 2 - 130, H // 2 + 50),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 255), 2)
                     else:
-                        if accumulated_encodings:
-                            mean_encoding = np.mean(accumulated_encodings, axis=0)
-                            manager.id_manager.register_trusted_identity(
-                                "primary_user", [mean_encoding]
-                            )
-                            print(f"[SYSTEM] Registered primary_user with "
+                        registration_done = auth.complete_registration(accumulated_encodings)
+                        if registration_done:
+                            manager.id_manager.load_trusted_identities(auth.gallery.samples)
+                            print(f"[SYSTEM] Registered {auth.user_id} with "
                                   f"{len(accumulated_encodings)} local face samples.")
                         else:
-                            print("[SYSTEM] Registered primary_user from verified "
-                                  "local landmark poses; no dlib sample was available.")
-                        auth.complete_registration()
-                        registration_done = True
+                            print(f"[SYSTEM] Registration failed: {auth.registration_status}")
                         registration_active = False
                         registration_feedback_until = time.time() + 2.0
             else:
@@ -407,7 +425,7 @@ def main():
             # Manual-mode lock-lost banner: user TAB'd onto a track that
             # is no longer visible (occluded, off-screen, ID-switched).
             if manager.manual_mode and manager.selected_yolo_id is not None and primary is None:
-                cv2.putText(frame, "TARGET LOST — TAB to reacquire",
+                cv2.putText(frame, "TARGET LOST - TAB to reacquire",
                             (W // 2 - 260, 60),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 0, 255), 2)
     
